@@ -264,21 +264,40 @@ func cmuxHooks(e env, agentName string, kind config.Kind, args, userArgs []strin
 	return launch.Args, &hookexec.Executor{BaseEnv: os.Environ(), Env: captured.HookEnv, Allowed: launch.Allowed}, nil
 }
 
-// transcriptStandIns is set for a Claude session whose hooks reach cmux: cmux
+// transcriptStandIns is set for a session whose hooks reach cmux: cmux
 // restores the tab only when it finds the session's transcript on the laptop.
 func transcriptStandIns(kind config.Kind, hooks *hookexec.Executor) (*cmuxtranscript.StandIns, error) {
-	if hooks == nil || kind != config.KindClaude {
+	if hooks == nil {
 		return nil, nil
 	}
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		home, err := os.UserHomeDir()
+	switch kind {
+	case config.KindClaude:
+		dir, err := agentDir("CLAUDE_CONFIG_DIR", ".claude")
 		if err != nil {
-			return nil, fmt.Errorf("resolving home directory: %w", err)
+			return nil, err
 		}
-		dir = filepath.Join(home, ".claude")
+		return cmuxtranscript.ForClaude(dir), nil
+	case config.KindCodex:
+		home, err := agentDir("CODEX_HOME", ".codex")
+		if err != nil {
+			return nil, err
+		}
+		return cmuxtranscript.ForCodex(home), nil
 	}
-	return &cmuxtranscript.StandIns{ClaudeDir: dir}, nil
+	return nil, fmt.Errorf("no transcript stand-ins for agent kind %q", kind)
+}
+
+// agentDir is the laptop directory an agent keeps its sessions in: envVar
+// when set, else homeDir under the home directory.
+func agentDir(envVar, homeDir string) (string, error) {
+	if dir := os.Getenv(envVar); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	return filepath.Join(home, homeDir), nil
 }
 
 // agentEntry is the r<agent> symlink next to this binary. cmux records the

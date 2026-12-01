@@ -24,11 +24,12 @@ func standInPath(claudeDir, id string) string {
 }
 
 func TestWritesAStandInInTheBoxProjectDirectory(t *testing.T) {
-	s := &StandIns{ClaudeDir: t.TempDir()}
+	dir := t.TempDir()
+	s := ForClaude(dir)
 	if err := s.Observe(hook(idA, boxTranscript(idA))); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(standInPath(s.ClaudeDir, idA))
+	info, err := os.Stat(standInPath(dir, idA))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +41,9 @@ func TestWritesAStandInInTheBoxProjectDirectory(t *testing.T) {
 
 // With the same home on both sides a copied transcript can be at the path.
 func TestLeavesAnExistingFileAlone(t *testing.T) {
-	s := &StandIns{ClaudeDir: t.TempDir()}
-	path := standInPath(s.ClaudeDir, idA)
+	dir := t.TempDir()
+	s := ForClaude(dir)
+	path := standInPath(dir, idA)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,39 +60,41 @@ func TestLeavesAnExistingFileAlone(t *testing.T) {
 
 // /clear starts another session in the same wrapper.
 func TestEachSessionGetsItsStandInOnce(t *testing.T) {
-	s := &StandIns{ClaudeDir: t.TempDir()}
+	dir := t.TempDir()
+	s := ForClaude(dir)
 	for _, id := range []string{idA, idB} {
 		if err := s.Observe(hook(id, boxTranscript(id))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Remove(standInPath(s.ClaudeDir, idA)); err != nil {
+	if err := os.Remove(standInPath(dir, idA)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Observe(hook(idA, boxTranscript(idA))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(standInPath(s.ClaudeDir, idA)); !os.IsNotExist(err) {
+	if _, err := os.Stat(standInPath(dir, idA)); !os.IsNotExist(err) {
 		t.Fatalf("a later hook wrote session A's stand-in again: %v", err)
 	}
-	if _, err := os.Stat(standInPath(s.ClaudeDir, idB)); err != nil {
+	if _, err := os.Stat(standInPath(dir, idB)); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPayloadWithoutATranscriptWritesNothing(t *testing.T) {
-	s := &StandIns{ClaudeDir: t.TempDir()}
+	dir := t.TempDir()
+	s := ForClaude(dir)
 	if err := s.Observe([]byte(`{"session_id":"` + idA + `","hook_event_name":"Notification"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if entries, err := os.ReadDir(s.ClaudeDir); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("Claude directory holds %v, %v", entries, err)
 	}
 	// The session is not counted as tried: a later hook names the transcript.
 	if err := s.Observe(hook(idA, boxTranscript(idA))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(standInPath(s.ClaudeDir, idA)); err != nil {
+	if _, err := os.Stat(standInPath(dir, idA)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -108,12 +112,57 @@ func TestRefusesAPathThatIsNotTheSessionsTranscript(t *testing.T) {
 		"payload that is no JSON": []byte("x"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &StandIns{ClaudeDir: t.TempDir()}
+			dir := t.TempDir()
+			s := ForClaude(dir)
 			if err := s.Observe(payload); err == nil {
 				t.Fatal("expected an error")
 			}
-			if entries, err := os.ReadDir(s.ClaudeDir); err != nil || len(entries) != 0 {
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Fatalf("Claude directory holds %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+const codexID = "01a1d4d0-7731-7f73-b91d-dbd343ec84b1"
+
+func codexRollout(id string) string {
+	return "/home/me/.codex/sessions/2026/11/13/rollout-2026-11-13T14-09-54-" + id + ".jsonl"
+}
+
+func TestWritesACodexStandInUnderTheRolloutsDate(t *testing.T) {
+	home := t.TempDir()
+	s := ForCodex(home)
+	if err := s.Observe(hook(codexID, codexRollout(codexID))); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(home, "sessions", "2026", "11", "13", "rollout-2026-11-13T14-09-54-"+codexID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Mode().Perm() != 0o600 {
+		t.Fatalf("stand-in is %v, %d bytes", info.Mode(), info.Size())
+	}
+}
+
+func TestRefusesAPathThatIsNotTheCodexSessionsRollout(t *testing.T) {
+	for name, payload := range map[string][]byte{
+		"another session":       hook(codexID, codexRollout(idA)),
+		"not a rollout":         hook(codexID, "/home/me/.codex/sessions/2026/11/13/"+codexID+".jsonl"),
+		"no date directories":   hook(codexID, "/home/me/.codex/sessions/rollout-x-"+codexID+".jsonl"),
+		"date that is no date":  hook(codexID, "/home/me/.codex/sessions/2026/../13/rollout-x-"+codexID+".jsonl"),
+		"not under sessions":    hook(codexID, "/home/me/.codex/archive/2026/11/13/rollout-x-"+codexID+".jsonl"),
+		"relative path":         hook(codexID, "sessions/2026/11/13/rollout-x-"+codexID+".jsonl"),
+		"a Claude transcript":   hook(codexID, "/home/me/.claude/projects/p/"+codexID+".jsonl"),
+		"separator in the name": hook(codexID, `/home/me/.codex/sessions/2026/11/13/rollout-a\\b-`+codexID+".jsonl"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := ForCodex(home).Observe(payload); err == nil {
+				t.Fatal("expected an error")
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+				t.Fatalf("Codex home holds %v, %v", entries, err)
 			}
 		})
 	}
