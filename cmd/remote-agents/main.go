@@ -57,7 +57,11 @@ const usage = `usage:
   r<agent> [agent args...]                         same as run <agent>, e.g. rclaude
   r<agent> account                                 pick, add, rename and remove the box's accounts
   r<agent> account [list [--json] | use <name> | add <name> | save <name> |
-                    rename <name> <new name> | remove <name> | start <name>]`
+                    rename <name> <new name> | remove <name> | start <name>]
+
+Any of these names may end in @<profile> to use another box, e.g. rclaude@home
+or remote-agents@home ls: the profile has its own config
+(~/.config/remote-agents/<profile>.toml) and link daemon.`
 
 // configEnvVar points at a config file other than ~/.config/remote-agents/config.toml.
 const configEnvVar = "REMOTE_AGENTS_CONFIG"
@@ -83,8 +87,16 @@ func main() {
 	os.Exit(code)
 }
 
+// profile is the profile this invocation's argv[0] names; empty for the default one.
+var profile string
+
 func run() (int, error) {
-	if agent, ok := entrypoint.Agent(os.Args[0]); ok {
+	agent, p, err := entrypoint.Parse(os.Args[0])
+	if err != nil {
+		return 2, err
+	}
+	profile = p
+	if agent != "" {
 		return runAgent(agent, os.Args[1:])
 	}
 	if len(os.Args) < 2 {
@@ -132,7 +144,7 @@ func load() (env, error) {
 	path := os.Getenv(configEnvVar)
 	if path == "" {
 		var err error
-		if path, err = config.DefaultPath(); err != nil {
+		if path, err = config.PathFor(profile); err != nil {
 			return env{}, err
 		}
 	}
@@ -144,7 +156,7 @@ func load() (env, error) {
 	if err != nil {
 		return env{}, fmt.Errorf("finding ssh: %w", err)
 	}
-	paths, err := laptoppaths.Default()
+	paths, err := laptoppaths.ForProfile(profile)
 	if err != nil {
 		return env{}, err
 	}
@@ -190,7 +202,7 @@ func runAgent(agentName string, args []string) (int, error) {
 	}
 	name := spec.SessionName(agentName, sessionID)
 	if plan.SessionID == "" {
-		hint = "remote-agents attach " + name
+		hint = entrypoint.BinaryIn(profile) + " attach " + name
 	}
 	agentArgs, hooks, err := cmuxHooks(e, agentName, agent.Kind, plan.Args, args)
 	if err != nil {
@@ -222,7 +234,7 @@ func runAgent(agentName string, args []string) (int, error) {
 // resumeCommandOf gives the laptop command line that resumes a session of the agent.
 func resumeCommandOf(agentName string, cli agentcli.CLI) func(id string) string {
 	return func(id string) string {
-		return strings.Join(append([]string{entrypoint.Name(agentName)}, cli.ResumeArgs(id)...), " ")
+		return strings.Join(append([]string{entrypoint.NameIn(agentName, profile)}, cli.ResumeArgs(id)...), " ")
 	}
 }
 
@@ -300,7 +312,7 @@ func agentDir(envVar, homeDir string) (string, error) {
 	return filepath.Join(home, homeDir), nil
 }
 
-// agentEntry is the r<agent> symlink next to this binary. cmux records the
+// agentEntry is the r<agent> symlink (with the profile's @<profile>) next to this binary. cmux records the
 // launching executable to resume sessions later, so it must be a command that
 // takes the agent's own arguments.
 func agentEntry(agentName string) (string, error) {
@@ -308,7 +320,7 @@ func agentEntry(agentName string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locating remote-agents: %w", err)
 	}
-	entry := filepath.Join(filepath.Dir(exe), entrypoint.Name(agentName))
+	entry := filepath.Join(filepath.Dir(exe), entrypoint.NameIn(agentName, profile))
 	if _, err := os.Stat(entry); err != nil {
 		return "", fmt.Errorf("%s missing (run `make install`): %w", entry, err)
 	}
@@ -327,12 +339,13 @@ func requireDaemon(e env) (control.Client, error) {
 	if !errors.Is(err, control.ErrDaemonDown) {
 		return c, err
 	}
-	loaded, lerr := launchd.Launchctl{Path: "/bin/launchctl", UID: os.Getuid()}.Loaded(ctx, launchd.LinkLabel)
+	label := launchd.LinkLabelFor(profile)
+	loaded, lerr := launchd.Launchctl{Path: "/bin/launchctl", UID: os.Getuid()}.Loaded(ctx, label)
 	if lerr != nil {
 		return control.Client{}, errors.Join(err, lerr)
 	}
 	if !loaded {
-		return control.Client{}, fmt.Errorf("%w; load it with: launchctl bootstrap gui/%d ~/Library/LaunchAgents/%s.plist", err, os.Getuid(), launchd.LinkLabel)
+		return control.Client{}, fmt.Errorf("%w; load it with: launchctl bootstrap gui/%d ~/Library/LaunchAgents/%s.plist", err, os.Getuid(), label)
 	}
 	fmt.Fprintln(os.Stderr, "remote-agents: waiting for launchd to start the link daemon")
 	wait, cancelWait := context.WithTimeout(context.Background(), daemonStartWait)
@@ -437,7 +450,7 @@ func attach(name string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	return runSession(e, s, "remote-agents attach "+name, hooks, standIns, resume.NewTracker("", false, resumeCommandOf(agentName, agent.CLI())))
+	return runSession(e, s, entrypoint.BinaryIn(profile)+" attach "+name, hooks, standIns, resume.NewTracker("", false, resumeCommandOf(agentName, agent.CLI())))
 }
 
 // runCommand runs a one-shot agent invocation without shpool or reconnects.
