@@ -122,6 +122,11 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 		}
 		// Exit status 1 shows Claude a hook error without blocking the turn; 2 would block it.
 		return 0, box.RecordActivity(layout, os.Getenv, os.Stdin, time.Now())
+	case "resumed-start":
+		if len(rest) < 2 {
+			return 1, errors.New("usage: remote-agents-box resumed-start <agent session> <session-start hook> [<stop hook>...]")
+		}
+		return box.ResumedStart(layout, rest[0], rest[1], rest[2:], os.Stdin, os.Stdout, os.Stderr), nil
 	case "forget":
 		if len(rest) != 2 {
 			return 1, errors.New("usage: remote-agents-box forget <session> <shell pid>")

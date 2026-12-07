@@ -42,8 +42,10 @@ func RecordActivity(l boxlayout.Layout, getenv func(string) string, stdin io.Rea
 
 // activitySettings adds to the settings JSON base (nil for none) the hooks
 // that make Claude report its turns, background tasks and scheduled wakeups
-// to RecordActivity. The other settings and hooks in base stay as they are.
-func activitySettings(l boxlayout.Layout, base []byte) (string, error) {
+// to RecordActivity. The other settings and hooks in base stay as they are,
+// but for cmux's SessionStart hooks when the box resumes agent session
+// resumed ("" for none): see wrapResumedStart.
+func activitySettings(l boxlayout.Layout, base []byte, resumed string) (string, error) {
 	type hook struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
@@ -69,6 +71,11 @@ func activitySettings(l boxlayout.Layout, base []byte) (string, error) {
 			hooks = map[string][]json.RawMessage{}
 		}
 	}
+	if resumed != "" {
+		if err := wrapResumedStart(l, hooks, resumed); err != nil {
+			return "", err
+		}
+	}
 	ours, err := json.Marshal(matcher{Hooks: []hook{{Type: "command", Command: shellQuote(l.Binary()) + " activity"}}})
 	if err != nil {
 		return "", fmt.Errorf("encoding activity hooks: %w", err)
@@ -92,10 +99,10 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // applies only the last --settings it is given, so the hooks join that one,
 // read from its file (relative to workdir) when it is not inline JSON, and
 // come as their own --settings when there is none.
-func withActivityHooks(l boxlayout.Layout, argv []string, workdir string) ([]string, error) {
+func withActivityHooks(l boxlayout.Layout, argv []string, workdir, resumed string) ([]string, error) {
 	at, found := claudeargs.LastSettings(argv[1:])
 	if !found {
-		settings, err := activitySettings(l, nil)
+		settings, err := activitySettings(l, nil, resumed)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +124,7 @@ func withActivityHooks(l boxlayout.Layout, argv []string, workdir string) ([]str
 			return nil, fmt.Errorf("reading --settings: %w", err)
 		}
 	}
-	settings, err := activitySettings(l, base)
+	settings, err := activitySettings(l, base, resumed)
 	if err != nil {
 		return nil, err
 	}
