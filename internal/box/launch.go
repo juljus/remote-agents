@@ -178,7 +178,14 @@ func Launch(l boxlayout.Layout, s spec.Spec, stdio IO, base []string) int {
 			}
 		}
 		seed := kind.startsWith(s.Argv[1:])
-		if s.Argv, err = kind.withHooks(l, s, env); err != nil {
+		// A session the box resumes in the run it ended or lost comes back
+		// idle at its prompt, waiting for its user, though nobody resumed it
+		// from the laptop; an explicit resume of a reaped session is the user's.
+		resumedByBox := ""
+		if resumedLost || (ended && resumed != "") {
+			resumedByBox = kind.takesSession(s.Argv[1:])
+		}
+		if s.Argv, err = kind.withHooks(l, s, env, resumedByBox); err != nil {
 			return fail(err)
 		}
 		if w, err = newWatcher(l, s.Session, s.RunID, rec, seed, now); err != nil {

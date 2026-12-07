@@ -30,8 +30,9 @@ type agentKind interface {
 	// holder probes for a running agent that holds session id.
 	holder(l boxlayout.Layout, env []string, id string) holderProbe
 	// withHooks adds the box's hooks and its note on laptop files to the
-	// agent command line of s, which runs with env.
-	withHooks(l boxlayout.Layout, s spec.Spec, env []string) ([]string, error)
+	// agent command line of s, which runs with env; resumed is the agent
+	// session the box resumes itself, after a reap or a lost launcher, or "".
+	withHooks(l boxlayout.Layout, s spec.Spec, env []string, resumed string) ([]string, error)
 }
 
 var kinds = map[spec.Kind]agentKind{spec.KindClaude: claudeKind{}, spec.KindCodex: codexKind{}}
@@ -78,8 +79,8 @@ func (claudeKind) holder(l boxlayout.Layout, env []string, id string) holderProb
 	return claudeProbe(claudeSessionsDir(l, env), os.DirFS("/proc"), id)
 }
 
-func (claudeKind) withHooks(l boxlayout.Layout, s spec.Spec, _ []string) ([]string, error) {
-	argv, err := withActivityHooks(l, s.Argv, s.Workdir)
+func (claudeKind) withHooks(l boxlayout.Layout, s spec.Spec, _ []string, resumed string) ([]string, error) {
+	argv, err := withActivityHooks(l, s.Argv, s.Workdir, resumed)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +105,9 @@ func (codexKind) holder(l boxlayout.Layout, env []string, id string) holderProbe
 	return codexProbe(codexHome(l, env), id)
 }
 
-func (codexKind) withHooks(l boxlayout.Layout, s spec.Spec, env []string) ([]string, error) {
+// The box sends cmux no Stop after resuming a Codex session: Codex reports a
+// resumed session only at its next turn.
+func (codexKind) withHooks(l boxlayout.Layout, s spec.Spec, env []string, _ string) ([]string, error) {
 	argv, err := withCodexNote(s.Argv, codexHome(l, env))
 	if err != nil {
 		return nil, err

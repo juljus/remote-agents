@@ -18,7 +18,7 @@ import (
 
 func TestActivitySettingsRunTheBoxBinaryForEveryEvent(t *testing.T) {
 	l := boxlayout.Layout{Home: "/home/agent", Name: "remote-agents-e2e"}
-	argv, err := withActivityHooks(l, []string{"claude", "--model", "x"}, "/home/agent/work")
+	argv, err := withActivityHooks(l, []string{"claude", "--model", "x"}, "/home/agent/work", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestActivityHooksJoinTheSettingsClaudeApplies(t *testing.T) {
 			}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			argv, err := withActivityHooks(l, tc.argv, "/home/agent/work")
+			argv, err := withActivityHooks(l, tc.argv, "/home/agent/work", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestActivityHooksJoinASettingsFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, "s.json"), []byte(cmuxSettings), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	argv, err := withActivityHooks(l, []string{"claude", "--settings", "s.json"}, workdir)
+	argv, err := withActivityHooks(l, []string{"claude", "--settings", "s.json"}, workdir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestActivityHooksJoinASettingsFile(t *testing.T) {
 
 func TestActivityHooksJoinNullHooks(t *testing.T) {
 	l := boxlayout.Layout{Home: "/home/agent", Name: "remote-agents-e2e"}
-	argv, err := withActivityHooks(l, []string{"claude", "--settings", `{"hooks":null}`}, "/home/agent/work")
+	argv, err := withActivityHooks(l, []string{"claude", "--settings", `{"hooks":null}`}, "/home/agent/work", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestActivityHooksJoinNullHooks(t *testing.T) {
 func TestActivityHooksRejectBrokenSettings(t *testing.T) {
 	l := boxlayout.Layout{Home: "/home/agent", Name: "remote-agents-e2e"}
 	for _, value := range []string{"{not json", "[]", "null", `{"hooks":[]}`, "missing.json"} {
-		if argv, err := withActivityHooks(l, []string{"claude", "--settings", value}, t.TempDir()); err == nil {
+		if argv, err := withActivityHooks(l, []string{"claude", "--settings", value}, t.TempDir(), ""); err == nil {
 			t.Fatalf("--settings %s: argv = %q, want an error", value, argv)
 		}
 	}
