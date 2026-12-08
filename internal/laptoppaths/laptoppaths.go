@@ -12,14 +12,23 @@ type Paths struct {
 	LogDir   string
 }
 
-func Default() (Paths, error) {
+// Default is the default profile's paths.
+func Default() (Paths, error) { return ForProfile("") }
+
+// ForProfile is a profile's paths: the default profile's dirs are named
+// remote-agents, another profile's remote-agents-<profile>.
+func ForProfile(profile string) (Paths, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Paths{}, fmt.Errorf("resolving home directory: %w", err)
 	}
+	name := "remote-agents"
+	if profile != "" {
+		name += "-" + profile
+	}
 	return Paths{
-		StateDir: filepath.Join(home, ".local", "state", "remote-agents"),
-		LogDir:   filepath.Join(home, "Library", "Logs", "remote-agents"),
+		StateDir: filepath.Join(home, ".local", "state", name),
+		LogDir:   filepath.Join(home, "Library", "Logs", name),
 	}, nil
 }
 

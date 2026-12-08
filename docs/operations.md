@@ -103,6 +103,34 @@ No shell setup is needed beyond having `~/.local/bin` (or the `BINDIR` you insta
 `PATH`. Stop the link daemon with
 `launchctl bootout gui/$(id -u)/com.remote-agents.link`.
 
+### Several boxes (profiles)
+
+One laptop can use several boxes at once. Each box gets a profile: a name
+(`[a-z0-9][a-z0-9-]*`) with its own config, link daemon, state and commands. The default
+profile has no name and keeps the paths above.
+
+    make deploy-box HOST=<ssh host of the new box>
+    make install PROFILE=home
+    cp config.example.toml ~/.config/remote-agents/home.toml   # then set host and workdir
+    cp bin/com.remote-agents.link.home.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.remote-agents.link.home.plist
+
+| What | Default profile | Profile `home` |
+| --- | --- | --- |
+| Commands in `BINDIR` | `remote-agents`, `rclaude`, `rcodex` | `remote-agents@home`, `rclaude@home`, `rcodex@home` |
+| Config | `~/.config/remote-agents/config.toml` | `~/.config/remote-agents/home.toml` |
+| Link daemon job | `com.remote-agents.link` | `com.remote-agents.link.home` |
+| State | `~/.local/state/remote-agents/` | `~/.local/state/remote-agents-home/` |
+| Logs | `~/Library/Logs/remote-agents/` | `~/Library/Logs/remote-agents-home/` |
+
+The command name selects the profile: `rclaude@home`, `rcodex@home resume <id>` and
+`remote-agents@home ls` use the profile `home`. `REMOTE_AGENTS_CONFIG` still overrides the
+config file. `make install PROFILE=<name>` installs its own copy of the binary,
+`remote-agents@<name>`, so installing or upgrading one profile does not change the binary of
+another. Upgrade each profile with its own box: deploy the box, then `make install
+PROFILE=<name>`, then restart that profile's link daemon. The resume commands that
+`remote-agents@<name> ls` prints come from the box and have no `@<name>`; add it yourself.
+
 ### Configuration
 
 `~/.config/remote-agents/config.toml`, or the file `REMOTE_AGENTS_CONFIG` names. Unknown keys

@@ -92,12 +92,20 @@ type rawConfig struct {
 }
 
 // DefaultPath is ~/.config/remote-agents/config.toml.
-func DefaultPath() (string, error) {
+func DefaultPath() (string, error) { return PathFor("") }
+
+// PathFor is a profile's config file: config.toml for the default profile,
+// <profile>.toml beside it for another.
+func PathFor(profile string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)
 	}
-	return filepath.Join(home, ".config", "remote-agents", "config.toml"), nil
+	name := "config.toml"
+	if profile != "" {
+		name = profile + ".toml"
+	}
+	return filepath.Join(home, ".config", "remote-agents", name), nil
 }
 
 func Load(path string) (Config, error) {

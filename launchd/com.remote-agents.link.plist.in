@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.remote-agents.link</string>
+	<string>@LABEL@</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@BINDIR@/remote-agents</string>
+		<string>@BINDIR@/remote-agents@SUFFIX@</string>
 		<string>link</string>
 	</array>
 	<key>EnvironmentVariables</key>

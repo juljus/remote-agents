@@ -79,6 +79,10 @@ the `args` lines to get the prompts back.
 - While the connection is down, Ctrl+C detaches; the session keeps running on the box.
 - On the box, `laptop-save <file>` puts a file in your Mac's `~/Downloads`.
 
+For a second box, install a profile beside the default one: `make install PROFILE=home` gives
+`rclaude@home`, `rcodex@home` and `remote-agents@home`, with their own config and link daemon.
+See [Several boxes](docs/operations.md#several-boxes-profiles).
+
 ## More
 
 - [Install and operations](docs/operations.md): every install, deploy and test detail,

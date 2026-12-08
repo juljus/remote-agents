@@ -8,8 +8,17 @@ import (
 	"os/exec"
 )
 
-// LinkLabel is the link daemon's job.
+// LinkLabel is the default profile's link daemon job.
 const LinkLabel = "com.remote-agents.link"
+
+// LinkLabelFor is a profile's link daemon job: LinkLabel for the default
+// profile, LinkLabel.<profile> for another.
+func LinkLabelFor(profile string) string {
+	if profile == "" {
+		return LinkLabel
+	}
+	return LinkLabel + "." + profile
+}
 
 // jobNotFound is launchctl's exit status for a job launchd does not have.
 const jobNotFound = 113
