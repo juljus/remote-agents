@@ -199,6 +199,9 @@ func Launch(l boxlayout.Layout, s spec.Spec, stdio IO, base []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if err := reportHeldResume(l, s.Session, stdio.Stderr); err != nil {
+		return fail(err)
+	}
 	// Stopped from outside, as by its scope when the shpool daemon stops, the
 	// session was lost rather than ended: the next connection resumes it.
 	if stoppedBy != 0 {

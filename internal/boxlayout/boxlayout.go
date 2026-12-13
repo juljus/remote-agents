@@ -87,6 +87,13 @@ func (l Layout) SessionEnd(session string) string {
 func (l Layout) LostDir() string            { return l.state("lost") }
 func (l Layout) Lost(session string) string { return filepath.Join(l.LostDir(), session+".json") }
 
+// Why a session's Claude was ended for resuming an agent session another
+// session runs, until its launcher tells the terminal.
+func (l Layout) HeldResumesDir() string { return l.state("held-resumes") }
+func (l Layout) HeldResume(session string) string {
+	return filepath.Join(l.HeldResumesDir(), session+".json")
+}
+
 // The latest connection attempt that claimed each session, and the lock that
 // orders the claims.
 func (l Layout) AttachmentsDir() string  { return l.state("attachments") }

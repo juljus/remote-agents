@@ -25,21 +25,14 @@ func Resolve(l boxlayout.Layout, session string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var holders []string
 	for _, s := range sessions {
 		if s.Name == session {
 			return session, nil
 		}
-		if a, err := spec.AgentOf(s.Name); err != nil || a != agent {
-			continue
-		}
-		hooks, err := reaper.ReadHookState(l.HookState(s.Name))
-		if err != nil {
-			return "", err
-		}
-		if hooks.AgentSession == agentSession {
-			holders = append(holders, s.Name)
-		}
+	}
+	holders, err := reportingSessions(l, sessions, agent, agentSession, "")
+	if err != nil {
+		return "", err
 	}
 	switch len(holders) {
 	case 0:
@@ -48,4 +41,26 @@ func Resolve(l boxlayout.Layout, session string) (string, error) {
 		return holders[0], nil
 	}
 	return "", fmt.Errorf("sessions %s all report agent session %s", strings.Join(holders, ", "), agentSession)
+}
+
+// reportingSessions are the running sessions of agent, but for except,
+// whose hooks last reported agentSession.
+func reportingSessions(l boxlayout.Layout, sessions []shpoolSession, agent, agentSession, except string) ([]string, error) {
+	var holders []string
+	for _, s := range sessions {
+		if s.Name == except {
+			continue
+		}
+		if a, err := spec.AgentOf(s.Name); err != nil || a != agent {
+			continue
+		}
+		hooks, err := reaper.ReadHookState(l.HookState(s.Name))
+		if err != nil {
+			return nil, err
+		}
+		if hooks.AgentSession == agentSession {
+			holders = append(holders, s.Name)
+		}
+	}
+	return holders, nil
 }

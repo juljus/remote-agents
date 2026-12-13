@@ -21,9 +21,11 @@ import (
 )
 
 // RecordActivity runs as the agent's activity hook: it folds the hook's
-// payload on stdin into the session's hook state. Failures also go to the
-// reaper log, since Claude shows a hook's error only briefly.
-func RecordActivity(l boxlayout.Layout, getenv func(string) string, stdin io.Reader, now time.Time) (err error) {
+// payload on stdin into the session's hook state. With a guard, a resume the
+// guard refuses is not recorded: the session goes on reporting what it ran.
+// Failures also go to the reaper log, since Claude shows a hook's error only
+// briefly.
+func RecordActivity(l boxlayout.Layout, getenv func(string) string, stdin io.Reader, now time.Time, guard *ResumeGuard) (err error) {
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, reaperLog(l, now, "activity hook: %v", err))
@@ -36,6 +38,11 @@ func RecordActivity(l boxlayout.Layout, getenv func(string) string, stdin io.Rea
 	raw, err := io.ReadAll(stdin)
 	if err != nil {
 		return fmt.Errorf("reading hook payload: %w", err)
+	}
+	if guard != nil {
+		if refused, err := guard.refuse(l, session, raw); err != nil || refused {
+			return err
+		}
 	}
 	return reaper.RecordHook(l.HookState(session), raw, now)
 }
@@ -76,7 +83,7 @@ func activitySettings(l boxlayout.Layout, base []byte, resumed string) (string, 
 			return "", err
 		}
 	}
-	ours, err := json.Marshal(matcher{Hooks: []hook{{Type: "command", Command: shellQuote(l.Binary()) + " activity"}}})
+	ours, err := json.Marshal(matcher{Hooks: []hook{{Type: "command", Command: shellQuote(l.Binary()) + " activity claude"}}})
 	if err != nil {
 		return "", fmt.Errorf("encoding activity hooks: %w", err)
 	}

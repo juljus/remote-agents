@@ -45,7 +45,7 @@ func TestActivitySettingsRunTheBoxBinaryForEveryEvent(t *testing.T) {
 	}
 }
 
-const activityCommand = "'/home/agent/.local/share/remote-agents-e2e/bin/remote-agents-box' activity"
+const activityCommand = "'/home/agent/.local/share/remote-agents-e2e/bin/remote-agents-box' activity claude"
 
 // cmuxSettings is the shape of the --settings cmux's wrapper passes.
 const cmuxSettings = `{"preferredNotifChannel":"notifications_disabled","hooks":{` +
@@ -164,7 +164,7 @@ func TestRecordActivity(t *testing.T) {
 	l := testLayout(t)
 	env := map[string]string{SessionEnvVar: "claude-abc"}
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","transcript_path":"/t.jsonl"}`
-	if err := RecordActivity(l, func(k string) string { return env[k] }, strings.NewReader(payload), time.UnixMilli(5)); err != nil {
+	if err := RecordActivity(l, func(k string) string { return env[k] }, strings.NewReader(payload), time.UnixMilli(5), nil); err != nil {
 		t.Fatal(err)
 	}
 	h, err := reaper.ReadHookState(l.HookState("claude-abc"))
@@ -172,7 +172,7 @@ func TestRecordActivity(t *testing.T) {
 		t.Fatalf("hook state %+v, %v", h, err)
 	}
 	// A broken hook fails and leaves a line in the reaper log.
-	err = RecordActivity(l, func(string) string { return "" }, strings.NewReader(payload), time.Now())
+	err = RecordActivity(l, func(string) string { return "" }, strings.NewReader(payload), time.Now(), nil)
 	if err == nil || !strings.Contains(err.Error(), SessionEnvVar) {
 		t.Fatalf("missing session: %v", err)
 	}

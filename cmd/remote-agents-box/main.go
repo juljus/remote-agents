@@ -84,7 +84,7 @@ func runShim(name string, layout boxlayout.Layout, stdio box.IO) int {
 // runCommand returns the process exit code; launch passes the agent's code through.
 func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, error) {
 	if len(args) == 0 {
-		return 1, errors.New("usage: remote-agents-box attach|launch|exec <spec> | ls | resolve <session> | link-hold | activity | listening <port> | paste-files [<session>] | paste-store | send-file | account")
+		return 1, errors.New("usage: remote-agents-box attach|launch|exec <spec> | ls | resolve <session> | link-hold | activity [claude] | listening <port> | paste-files [<session>] | paste-store | send-file | account")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -127,11 +127,16 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 		logf := func(err error) { fmt.Fprintf(os.Stderr, "remote-agents-box link-hold: %v\n", err) }
 		return 0, box.LinkHold(ctx, layout, os.Stdin, os.Stdout, linkproto.HeartbeatTimeout, logf)
 	case "activity":
-		if len(rest) != 0 {
-			return 1, errors.New("usage: remote-agents-box activity")
+		// Claude's hooks name their agent, whose resumes the guard checks.
+		var guard *box.ResumeGuard
+		switch {
+		case len(rest) == 1 && rest[0] == "claude":
+			guard = box.NewClaudeResumeGuard(layout, os.Environ())
+		case len(rest) != 0:
+			return 1, errors.New("usage: remote-agents-box activity [claude]")
 		}
 		// Exit status 1 shows Claude a hook error without blocking the turn; 2 would block it.
-		return 0, box.RecordActivity(layout, os.Getenv, os.Stdin, time.Now())
+		return 0, box.RecordActivity(layout, os.Getenv, os.Stdin, time.Now(), guard)
 	case "resumed-start":
 		if len(rest) < 2 {
 			return 1, errors.New("usage: remote-agents-box resumed-start <agent session> <session-start hook> [<stop hook>...]")
