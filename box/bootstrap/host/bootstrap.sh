@@ -70,6 +70,7 @@ loginctl enable-linger "$BOX_USER"
 
 sed -e "s/@BOX_USER@/$BOX_USER/g" "$here/sshd.conf.in" >"$here/sshd.conf"
 install -m 0644 "$here/sshd.conf" /etc/ssh/sshd_config.d/10-box.conf
+install -m 0644 "$here/sshd-keepalive.conf" /etc/ssh/sshd_config.d/20-box-keepalive.conf
 # Socket-activated ssh.service creates /run/sshd only when it starts; sshd -t needs it.
 install -d -m 0755 /run/sshd
 sshd -t

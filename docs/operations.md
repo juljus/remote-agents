@@ -26,6 +26,11 @@ the [README](../README.md) leaves out. [Accounts](accounts.md) and the
   who can run docker, which `make deploy-box` uses to build shpool.
   `make deploy-box` installs shpool and Claude Code there. Codex comes with the bootstrap's pinned
   toolchain below; on another box, put `codex` on `/usr/local/bin` yourself.
+- Box sshd: [`sshd-keepalive.conf`](../box/bootstrap/host/sshd-keepalive.conf) in
+  `/etc/ssh/sshd_config.d/`, so the box detaches a session whose laptop vanished within seconds;
+  without it an idle one stays attached, and is not reaped, for about two hours. The bootstrap
+  installs it; on another box, `sudo install -m 0644 box/bootstrap/host/sshd-keepalive.conf
+  /etc/ssh/sshd_config.d/20-box-keepalive.conf && sudo sshd -t && sudo systemctl reload ssh`.
 
 `box/bootstrap/` builds such a box from scratch on a Hetzner dedicated server: one key-only SSH
 user, Tailscale and a closed public NIC. See [its README](../box/bootstrap/README.md).
