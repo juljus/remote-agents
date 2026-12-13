@@ -84,7 +84,7 @@ func runShim(name string, layout boxlayout.Layout, stdio box.IO) int {
 // runCommand returns the process exit code; launch passes the agent's code through.
 func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, error) {
 	if len(args) == 0 {
-		return 1, errors.New("usage: remote-agents-box attach|launch|exec <spec> | ls | link-hold | activity | listening <port> | paste-files [<session>] | paste-store | send-file | account")
+		return 1, errors.New("usage: remote-agents-box attach|launch|exec <spec> | ls | resolve <session> | link-hold | activity | listening <port> | paste-files [<session>] | paste-store | send-file | account")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -108,6 +108,16 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 			return 1, errors.New("usage: remote-agents-box ls")
 		}
 		return 0, box.List(layout, os.Stdout)
+	case "resolve":
+		if len(rest) != 1 {
+			return 1, errors.New("usage: remote-agents-box resolve <session>")
+		}
+		name, err := box.Resolve(layout, rest[0])
+		if err != nil {
+			return 1, err
+		}
+		fmt.Println(name)
+		return 0, nil
 	case "link-hold":
 		if len(rest) != 0 {
 			return 1, errors.New("usage: remote-agents-box link-hold")

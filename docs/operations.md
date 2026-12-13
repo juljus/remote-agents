@@ -216,7 +216,9 @@ before its first turn has no session yet and starts again.
 ## Using it
 
 - `rclaude [args]` starts a session in the configured workdir; `rclaude --resume <id>` resumes
-  one, reattaching if it is still running. After Claude exits, `rclaude` prints how to resume the
+  one, reattaching if it is still running. A box session keeps the name of the agent session it
+  started with, also after `/clear` moves its agent to a new one; resuming the new id reattaches
+  that session. While the box is unreachable the resume waits for it, and Ctrl+C gives up. After Claude exits, `rclaude` prints how to resume the
   session on the box (Claude's own `claude --resume` line would look for it locally). With
   `--continue` or the resume picker the id comes from the SessionStart hook cmux injects; outside
   cmux only `rclaude --resume <id>` gets the line, since a new session may never have started.

@@ -16,6 +16,7 @@ import (
 
 	"remote-agents/internal/boxlayout"
 	"remote-agents/internal/reconnect"
+	"remote-agents/internal/spec"
 )
 
 // commonOptions make a dead link visible within seconds, never prompt during
@@ -98,6 +99,45 @@ func AccountArgv(ssh string, b Box, tty bool, kind string, args ...string) []str
 
 func ListArgv(ssh string, b Box) []string {
 	return argv(ssh, []string{"-T"}, b.Host, b.command("ls"))
+}
+
+// ResolveArgv asks the box which running session a resume of session
+// continues; session is a valid session name, so shell-safe.
+func ResolveArgv(ssh string, b Box, session string) []string {
+	return argv(ssh, []string{"-T"}, b.Host, b.command("resolve", session))
+}
+
+// ResolveSession asks the box which running session a resume of session
+// continues, as Resolve on the box answers. While the box cannot be reached
+// it asks again every retry, and tells waiting why the first time.
+func ResolveSession(ctx context.Context, ssh string, b Box, session string, retry time.Duration, waiting func(detail string)) (string, error) {
+	argv := ResolveArgv(ssh, b, session)
+	waited := false
+	for {
+		var stdout, stderr bytes.Buffer
+		res := Run(ctx, argv, Stdio{Stdout: &stdout, Stderr: &stderr}, 2*time.Second)
+		switch {
+		case res.Err != nil:
+			return "", res.Err
+		case !res.Transport && res.ExitCode != 0:
+			return "", fmt.Errorf("finding the session %s continues on the box: %s", session, strings.TrimSpace(stderr.String()))
+		case !res.Transport:
+			name := strings.TrimSpace(stdout.String())
+			if err := spec.ValidSessionName(name); err != nil {
+				return "", fmt.Errorf("finding the session %s continues on the box: %w", session, err)
+			}
+			return name, nil
+		}
+		if !waited {
+			waiting(res.Detail)
+			waited = true
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("finding the session %s continues on the box: %w", session, context.Cause(ctx))
+		case <-time.After(retry):
+		}
+	}
 }
 
 type Stdio struct {

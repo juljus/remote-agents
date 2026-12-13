@@ -199,3 +199,65 @@ func TestRunMissingBinaryIsFatal(t *testing.T) {
 		t.Fatalf("expected fatal error, got %+v", r)
 	}
 }
+
+func TestResolveArgv(t *testing.T) {
+	got := ResolveArgv("ssh", testBox, "claude-"+testID)
+	want := append(append([]string{"ssh"}, commonOptions...), "-T", "box",
+		`exec "$HOME/.local/share/ra-test/bin/remote-agents-box" resolve claude-`+testID)
+	if !slices.Equal(got, want) {
+		t.Fatalf("argv =\n%q\nwant\n%q", got, want)
+	}
+}
+
+const (
+	testID      = "8c6fa374-2dc6-45f0-9bcb-a6f525a9d3ca"
+	testHolder  = "claude-2a18169e-3057-407f-9caf-294623e7c2c4"
+	testSession = "claude-" + testID
+)
+
+func TestResolveSessionTakesTheBoxsAnswer(t *testing.T) {
+	ssh := fakeSSH(t, `echo `+testHolder)
+	got, err := ResolveSession(context.Background(), ssh, testBox, testSession, time.Millisecond, func(string) { t.Fatal("waited for a reachable box") })
+	if err != nil || got != testHolder {
+		t.Fatalf("ResolveSession = %q, %v; want %q", got, err, testHolder)
+	}
+}
+
+func TestResolveSessionWaitsForTheBox(t *testing.T) {
+	tries := filepath.Join(t.TempDir(), "tries")
+	ssh := fakeSSH(t, `echo x >> '`+tries+`'
+[ "$(wc -l < '`+tries+`')" -ge 3 ] || { echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255; }
+echo `+testHolder)
+	var waits []string
+	got, err := ResolveSession(context.Background(), ssh, testBox, testSession, time.Millisecond, func(d string) { waits = append(waits, d) })
+	if err != nil || got != testHolder {
+		t.Fatalf("ResolveSession = %q, %v; want %q", got, err, testHolder)
+	}
+	if len(waits) != 1 || !strings.Contains(waits[0], "Operation timed out") {
+		t.Fatalf("waiting reported %q, want once with ssh's reason", waits)
+	}
+}
+
+func TestResolveSessionStopsWhenCancelled(t *testing.T) {
+	ssh := fakeSSH(t, `exit 255`)
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := ResolveSession(ctx, ssh, testBox, testSession, time.Millisecond, func(string) { cancel() })
+	if err == nil {
+		t.Fatal("ResolveSession went on after its context ended")
+	}
+}
+
+func TestResolveSessionFailsOnTheBoxsError(t *testing.T) {
+	ssh := fakeSSH(t, `echo 'remote-agents-box: unknown command "resolve"' >&2; exit 1`)
+	_, err := ResolveSession(context.Background(), ssh, testBox, testSession, time.Millisecond, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("ResolveSession error = %v, want the box's", err)
+	}
+}
+
+func TestResolveSessionRefusesAnAnswerThatIsNoSessionName(t *testing.T) {
+	ssh := fakeSSH(t, `echo 'Welcome to the box'; echo `+testHolder)
+	if got, err := ResolveSession(context.Background(), ssh, testBox, testSession, time.Millisecond, func(string) {}); err == nil {
+		t.Fatalf("ResolveSession = %q, want an error", got)
+	}
+}

@@ -201,6 +201,12 @@ func runAgent(agentName string, args []string) (int, error) {
 		sessionID = uuid.NewString()
 	}
 	name := spec.SessionName(agentName, sessionID)
+	if plan.Resumes {
+		// The agent may run on in a session named after an earlier agent session of it.
+		if name, err = resolveSession(e, name); err != nil {
+			return 1, err
+		}
+	}
 	if plan.SessionID == "" {
 		hint = entrypoint.BinaryIn(profile) + " attach " + name
 	}
@@ -229,6 +235,19 @@ func runAgent(agentName string, args []string) (int, error) {
 		return 1, err
 	}
 	return runSession(e, s, hint, hooks, standIns, resume.NewTracker(plan.SessionID, plan.Resumes, resumeCommand))
+}
+
+// resolveRetry is how often a resume asks again for its session while the box is unreachable.
+const resolveRetry = 2 * time.Second
+
+// resolveSession names the running box session that resumes the session
+// name; Ctrl+C gives up while the box is unreachable.
+func resolveSession(e env, name string) (string, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return sshrun.ResolveSession(ctx, e.ssh, e.box(), name, resolveRetry, func(detail string) {
+		fmt.Fprintf(os.Stderr, "remote-agents: waiting for %s to find %s (%s)\n", e.cfg.Host, name, detail)
+	})
 }
 
 // resumeCommandOf gives the laptop command line that resumes a session of the agent.
