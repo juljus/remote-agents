@@ -158,10 +158,12 @@ func (m *Model) typing(k Key) Action {
 	case KeyBackspace:
 		if len(m.input) > 0 {
 			m.input = m.input[:len(m.input)-1]
+			m.status = ""
 		}
 	case KeyRune:
 		if len(m.input) < maxName && unicode.IsPrint(k.Rune) {
 			m.input = append(m.input, k.Rune)
+			m.status = ""
 		}
 	case KeyEnter:
 		name := string(m.input)
@@ -195,7 +197,7 @@ func (m *Model) confirm(k Key) Action {
 }
 
 // View is the picker's lines, each cut to width: the table with its
-// cursor, then the prompt or status line, then the keys there are.
+// cursor, the status and prompt, and the available keys.
 func (m Model) View(width int, now time.Time, color bool) []string {
 	var lines []string
 	if len(m.listing.Accounts) == 0 {
@@ -213,14 +215,23 @@ func (m Model) View(width int, now time.Time, color bool) []string {
 			lines = append(lines, pointer+line)
 		}
 	}
-	lines = append(lines, "", m.prompt(color), accounts.Paint(accounts.SGRDim, m.footer(), color))
+	status := m.status
+	if m.failed {
+		status = accounts.Paint(accounts.SGRRed, status, color)
+	}
+	if m.mode == browsing {
+		lines = append(lines, "", status)
+	} else {
+		lines = append(lines, status, m.prompt())
+	}
+	lines = append(lines, accounts.Paint(accounts.SGRDim, m.footer(), color))
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, width, "…")
 	}
 	return lines
 }
 
-func (m Model) prompt(color bool) string {
+func (m Model) prompt() string {
 	row, _ := m.current()
 	field := string(m.input) + "▏"
 	switch {
@@ -232,10 +243,8 @@ func (m Model) prompt(color bool) string {
 		return "rename " + row.Name + " to: " + field
 	case m.mode == confirming:
 		return "remove " + row.Name + "? y/N"
-	case m.failed:
-		return accounts.Paint(accounts.SGRRed, m.status, color)
 	}
-	return m.status
+	return ""
 }
 
 func (m Model) footer() string {

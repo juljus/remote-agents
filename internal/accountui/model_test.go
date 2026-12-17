@@ -132,10 +132,18 @@ func TestPickerKeepsANameItCannotSaveOnThePrompt(t *testing.T) {
 		t.Fatalf("enter = %+v", a)
 	}
 	view := m.View(200, now, false)
-	if !strings.HasPrefix(view[4], "name of the new account: Bad") || !strings.Contains(view[5], "esc cancel") {
+	if !strings.Contains(view[3], "lowercase letter") || view[4] != "name of the new account: Bad▏" || !strings.Contains(view[5], "esc cancel") {
 		t.Fatalf("view after a bad name:\n%s", strings.Join(view, "\n"))
 	}
-	m.Key(esc)
+	press(&m, bs, bs, bs)
+	if got := m.View(200, now, false)[3]; got != "" {
+		t.Fatalf("error after editing: %q", got)
+	}
+	press(&m, runes("work")...)
+	if a := m.Key(enter); a != (Action{Kind: ActAdd, Name: "work"}) {
+		t.Fatalf("enter after correcting the name = %+v", a)
+	}
+	press(&m, Key{Code: KeyRune, Rune: 'a'}, enter, esc)
 	if got := m.View(200, now, false)[5]; !strings.HasPrefix(got, "↑↓ move") {
 		t.Fatalf("esc did not cancel: footer %q", got)
 	}
