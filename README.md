@@ -17,6 +17,9 @@ session. Your local `claude` and `codex` are not changed.
   Edits to that copy are written back to the Mac file. `laptop-save` on the box saves a file to
   the Mac, and the box file's later edits follow it there. New or risky writes on the Mac ask
   for Touch ID first.
+- Voice works as on the Mac, with its microphone and speakers: Claude's `/voice` and
+  `/voice call`, and Codex's `/voice`. The microphone opens only while you hold space to dictate,
+  or during a call you allowed with Touch ID.
 - The box can hold several Claude and ChatGPT logins; `rclaude account` and `rcodex account`
   switch between them and show each one's remaining weekly usage.
 - Each session has its own memory limit, so the kernel kills only the process that exceeded it.
@@ -31,6 +34,9 @@ You need:
 - a Linux x86_64 box with systemd, and a user on it who can run docker and has lingering enabled
   (`loginctl enable-linger <user>`), with the folder your sessions should work in. For `rcodex`,
   Codex on the box's `/usr/local/bin`.
+
+For voice, the box also needs PulseAudio:
+`sudo apt-get install --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins`.
 
 [box/bootstrap](box/bootstrap/README.md) sets up such a box on a Hetzner dedicated server, with SSH
 reachable only over Tailscale.

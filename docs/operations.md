@@ -60,8 +60,8 @@ sessions:
 | --- | --- |
 | Binaries: `bin/remote-agents-box`, `bin/shpool`, `shims/`, `hookbin/` | `~/.local/share/<name>/` |
 | shpool socket, run records, activity, pasted copies (`session-pastes/`), saved files' records (`session-saves/`), `reaper.log` | `~/.local/state/<name>/` (mode 0700) |
-| `shpool.toml`, `session.toml`, `reaper.toml`, `accounts.toml`, the `accounts/` vault | `~/.config/<name>/` |
-| `<name>-shpool.socket`, `<name>-shpool.service` | `~/.config/systemd/user/` |
+| `shpool.toml`, `sound.pa`, `session.toml`, `reaper.toml`, `accounts.toml`, the `accounts/` vault | `~/.config/<name>/` |
+| `<name>-shpool.socket`, `<name>-shpool.service`, `<name>-sound.service` | `~/.config/systemd/user/` |
 | Stage dir during a deploy | `~/.cache/<name>-stage` |
 | Built shpool, shared by every install | `~/.cache/remote-agents/shpool-<sha256>` |
 
@@ -273,6 +273,26 @@ model](security.md#logins) has the rules.
   link is down go when it is back. A copy goes 7 days after its last paste or change, once the
   laptop has it.
 
+### Voice
+
+Claude's `/voice` (hold space to dictate), `/voice call` and Codex's `/voice` use the laptop's
+microphone and speakers. Tap mode (`/voice tap`) works too, but each recording asks for Touch ID;
+the [security model](security.md#microphone-and-speakers) says when the microphone opens. The
+first use has macOS ask whether your terminal app may use the microphone. A key repeat slower
+than about 200 ms (System Settings > Keyboard) does not count as holding space.
+
+Each install on the box runs a PulseAudio of its own, `<name>-sound.service`, with no hardware.
+A session gets a virtual microphone and speaker on it, `<session>.mic` and `<session>.speaker`,
+through `PULSE_SERVER`, `PULSE_SOURCE` and `PULSE_SINK`; ALSA programs reach them through its
+pulse plugin. The wrapper holds one more ssh, `remote-agents-box sound <session>`, that says when
+programs record or play and carries the sound, as 24 kHz mono. On the laptop a child process,
+`remote-agents audio-helper`, records and plays; for a call it cancels the speakers' echo.
+
+Sessions started before the box had this have no voice until they are resumed in a new one. A box
+without PulseAudio runs its sessions without voice, and `make deploy-box` prints what to install.
+Problems are in `sessions.log` on the laptop, and on the box in `reaper.log` and
+`journalctl --user -u <name>-sound.service`.
+
 ### laptop-save
 
 `laptop-save <file> [<laptop path>]` on the box saves a file to the laptop once you approve it
@@ -310,10 +330,12 @@ A declined prompt pauses every prompt for 2 minutes; see the [security model](se
 
 `make e2e` deploys the box side as the install `remote-agents-e2e`, so it can run while the
 production link daemon and sessions are up. It builds the laptop binary with the `e2e` tag, which
-asks a fake approver (`RA_E2E_APPROVER`) instead of Touch ID, runs its own link daemon from a temp
+asks a fake approver (`RA_E2E_APPROVER`) instead of Touch ID, records and plays with a fake
+audio helper (`RA_E2E_AUDIO`), runs its own link daemon from a temp
 dir under `/tmp`, drives fake and real agents through a pseudo-terminal, and sets the e2e
 install's `memory_max` to 2G. The run's timeout is 280 s. The clipboard test replaces the real
-laptop clipboard briefly, so it runs only with `RA_E2E_CLIPBOARD=1`.
+laptop clipboard briefly, so it runs only with `RA_E2E_CLIPBOARD=1`; the tests that talk to the real Claude and Codex use
+the box's logins, so they run only with `RA_E2E_VOICE=1`.
 
 ## Pitfalls
 

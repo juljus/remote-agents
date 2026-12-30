@@ -69,6 +69,24 @@ write-back goes beside it, a save replaces the link. The laptop fetches the cont
 its own (`remote-agents-box send-file`), up to 100 MB. A refused write is not retried until the
 copy changes again.
 
+## Microphone and speakers
+
+A program on the box can ask for the microphone at any time, but the wrapper of an attached
+session opens it only
+
+- while you hold the space bar, as you do to dictate. The wrapper reads that from your terminal's
+  own keystrokes, so the box cannot feign it, and closes the microphone 0.3 seconds after the
+  last repeat of the key;
+- or once you allowed it with Touch ID (or your password), for anything else that records: a
+  call, or a dictation in tap mode. That holds until the box has neither recorded nor played for
+  5 seconds, and during it the microphone is open whenever the box records. After a decline that
+  session's prompts pause for 2 minutes.
+
+While you hold space, whatever records in that session's name hears you: box sessions are not
+kept from each other. While the microphone is open, macOS shows its orange dot, and a microphone
+takes the place of the cloud in the terminal's corner. Playing sound asks for nothing: the box can
+play through your speakers while a session is attached.
+
 ## URLs
 
 Link-local and multicast hosts are refused after resolving the host; LAN and tailnet addresses
