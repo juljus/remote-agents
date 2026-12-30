@@ -3,6 +3,8 @@
 package boxlayout
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -118,8 +120,13 @@ func (l Layout) SessionSavesDir() string { return l.state("session-saves") }
 // WriteBackLock is held by the one link holder that sends the copies back.
 func (l Layout) WriteBackLock() string { return l.state("write-back.lock") }
 
-// SoundSocket is where the install's sound server listens.
-func (l Layout) SoundSocket() string { return l.state("sound.sock") }
+// SoundDir holds what session's sound server needs while it runs. Its name is
+// a hash, as a socket's path has little over 100 bytes.
+func (l Layout) SoundDir(session string) string {
+	sum := sha256.Sum256([]byte(session))
+	return l.state(filepath.Join("sound", hex.EncodeToString(sum[:8])))
+}
+func (l Layout) SoundSocket(session string) string { return filepath.Join(l.SoundDir(session), "sock") }
 
 // The reaper's files: hook reports and the launcher's status per shpool
 // session, records of reaped agent sessions, its log and its config.

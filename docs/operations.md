@@ -60,8 +60,8 @@ sessions:
 | --- | --- |
 | Binaries: `bin/remote-agents-box`, `bin/shpool`, `shims/`, `hookbin/` | `~/.local/share/<name>/` |
 | shpool socket, run records, activity, pasted copies (`session-pastes/`), saved files' records (`session-saves/`), `reaper.log` | `~/.local/state/<name>/` (mode 0700) |
-| `shpool.toml`, `sound.pa`, `session.toml`, `reaper.toml`, `accounts.toml`, the `accounts/` vault | `~/.config/<name>/` |
-| `<name>-shpool.socket`, `<name>-shpool.service`, `<name>-sound.service` | `~/.config/systemd/user/` |
+| `shpool.toml`, `session.toml`, `reaper.toml`, `accounts.toml`, the `accounts/` vault | `~/.config/<name>/` |
+| `<name>-shpool.socket`, `<name>-shpool.service` | `~/.config/systemd/user/` |
 | Stage dir during a deploy | `~/.cache/<name>-stage` |
 | Built shpool, shared by every install | `~/.cache/remote-agents/shpool-<sha256>` |
 
@@ -281,17 +281,16 @@ the [security model](security.md#microphone-and-speakers) says when the micropho
 first use has macOS ask whether your terminal app may use the microphone. A key repeat slower
 than about 200 ms (System Settings > Keyboard) does not count as holding space.
 
-Each install on the box runs a PulseAudio of its own, `<name>-sound.service`, with no hardware.
-A session gets a virtual microphone and speaker on it, `<session>.mic` and `<session>.speaker`,
-through `PULSE_SERVER`, `PULSE_SOURCE` and `PULSE_SINK`; ALSA programs reach them through its
-pulse plugin. The wrapper holds one more ssh, `remote-agents-box sound <session>`, that says when
+Each session on the box has a PulseAudio of its own, started by its launcher, with no hardware but
+a virtual microphone and speaker as the default devices. Programs find it by `PULSE_SERVER`, ALSA
+ones through its pulse plugin. The wrapper holds one more ssh, `remote-agents-box sound <session>`, that says when
 programs record or play and carries the sound, as 24 kHz mono. On the laptop a child process,
 `remote-agents audio-helper`, records and plays; for a call it cancels the speakers' echo.
 
 Sessions started before the box had this have no voice until they are resumed in a new one. A box
 without PulseAudio runs its sessions without voice, and `make deploy-box` prints what to install.
-Problems are in `sessions.log` on the laptop, and on the box in `reaper.log` and
-`journalctl --user -u <name>-sound.service`.
+Problems are in `sessions.log` on the laptop, and on the box in `reaper.log` and in the running
+session's `~/.local/state/<name>/sound/*/log`.
 
 ### laptop-save
 

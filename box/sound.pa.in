@@ -1,4 +1,0 @@
-# PulseAudio script of the remote-agents install @NAME@: a server with no
-# hardware, whose devices remote-agents-box adds for each session. The socket
-# is in a directory only the box user can enter.
-load-module module-native-protocol-unix auth-anonymous=1 auth-cookie-enabled=0 socket=@HOME@/.local/state/@NAME@/sound.sock

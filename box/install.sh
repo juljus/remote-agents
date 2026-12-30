@@ -115,19 +115,8 @@ if [[ "$NAME" == remote-agents ]]; then
 fi
 
 # Voice needs PulseAudio, which takes root to install; everything else works without it.
-if [[ -x /usr/bin/pulseaudio && -x /usr/bin/pactl && -e /usr/lib/x86_64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so ]]; then
-  sed -e "s|@NAME@|$NAME|g" -e "s|@HOME@|$HOME|g" "$STAGE/sound.pa.in" > "$STAGE/sound.pa"
-  sed "s/@NAME@/$NAME/g" "$STAGE/systemd/sound.service.in" > "$STAGE/systemd/$NAME-sound.service"
-  sound_changed="$(install_file "$STAGE/sound.pa" "$CONFIG/sound.pa" 0644)"
-  sound_changed+="$(install_file "$STAGE/systemd/$NAME-sound.service" "$UNITS/$NAME-sound.service" 0644)"
-  if [[ -n "$sound_changed" ]]; then
-    systemctl --user daemon-reload
-    systemctl --user restart "$NAME-sound.service"
-    echo "installed $NAME-sound.service"
-  fi
-  systemctl --user enable --now "$NAME-sound.service" >/dev/null
-else
-  echo "NOTE: no voice in sessions until PulseAudio is installed; then deploy again:"
+if ! command -v pulseaudio pactl >/dev/null || [[ ! -e /usr/lib/x86_64-linux-gnu/alsa-lib/libasound_module_pcm_pulse.so ]]; then
+  echo "NOTE: sessions have no voice until PulseAudio is installed:"
   echo "      sudo apt-get install --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins"
 fi
 

@@ -3,7 +3,6 @@ package box
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,8 +24,7 @@ const markerTTL = 7 * 24 * time.Hour
 
 const hookBinEnvVar = "CMUX_CLAUDE_HOOK_CMUX_BIN"
 
-var reservedEnv = map[string]bool{"PATH": true, "BROWSER": true, SessionEnvVar: true, hookBinEnvVar: true,
-	pulseServerEnvVar: true, pulseSourceEnvVar: true, pulseSinkEnvVar: true}
+var reservedEnv = map[string]bool{"PATH": true, "BROWSER": true, SessionEnvVar: true, hookBinEnvVar: true, pulseServerEnvVar: true}
 
 // AgentEnv is the environment the agent runs with: base (shpool's clean
 // session env) plus the spec's terminal variables plus the shim wiring.
@@ -42,7 +40,7 @@ func AgentEnv(base []string, l boxlayout.Layout, s spec.Spec) ([]string, error) 
 	overrides["BROWSER"] = filepath.Join(l.Shims(), "xdg-open")
 	if s.Session != "" {
 		overrides[SessionEnvVar] = s.Session
-		maps.Copy(overrides, soundEnv(l, s.Session))
+		overrides[pulseServerEnvVar] = "unix:" + l.SoundSocket(s.Session)
 	}
 	if s.HookRelay {
 		overrides[hookBinEnvVar] = filepath.Join(l.HookBin(), "cmux")
@@ -198,12 +196,12 @@ func Launch(l boxlayout.Layout, s spec.Spec, stdio IO, base []string) int {
 	if resumed != "" {
 		announceResume(stdio.Stderr, resumed)
 	}
-	// A box without a sound server runs its sessions all the same, without voice.
-	if err := addSoundDevices(l, s.Session); err != nil {
+	// A box without PulseAudio runs its sessions all the same, without voice.
+	if stopSound, err := startSoundServer(l, s.Session); err != nil {
 		logf("no voice in this session: %v", err)
 	} else {
 		defer func() {
-			if err := removeSoundDevices(l, s.Session); err != nil {
+			if err := stopSound(); err != nil {
 				logf("%v", err)
 			}
 		}()

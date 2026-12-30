@@ -44,7 +44,7 @@ apt-get -y upgrade
 apt-get install -y \
   build-essential git curl jq rsync unzip zip xz-utils htop tmux strace lsof ripgrep zsh \
   nftables unattended-upgrades tailscale google-chrome-stable
-# Voice: remote-agents runs a PulseAudio of its own per install, so the stock one stays off.
+# Voice: remote-agents runs a PulseAudio of its own per session, so the stock one stays off.
 apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
 systemctl --global disable pulseaudio.service pulseaudio.socket
 install -m 0644 "$here/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades

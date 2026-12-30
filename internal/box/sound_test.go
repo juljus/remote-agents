@@ -1,33 +1,44 @@
 package box
 
 import (
+	"strings"
 	"testing"
 
 	"remote-agents/internal/boxlayout"
 	"remote-agents/internal/sound"
 )
 
-const soundSession = "claude-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-
-func TestAgentEnvPointsAtTheSessionsSoundDevices(t *testing.T) {
+func TestAgentEnvPointsAtTheSessionsOwnSoundServer(t *testing.T) {
 	l := boxlayout.Layout{Home: "/home/agent", Name: boxlayout.DefaultName}
-	env, err := AgentEnv([]string{"PULSE_SERVER=elsewhere"}, l, sessionSpec("/w", "claude"))
+	s := sessionSpec("/w", "claude")
+	env, err := AgentEnv([]string{"PULSE_SERVER=elsewhere"}, l, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := envMap(env)
-	if m["PULSE_SERVER"] != "unix:/home/agent/.local/state/remote-agents/sound.sock" || m["PULSE_SOURCE"] != soundSession+".mic" || m["PULSE_SINK"] != soundSession+".speaker" {
-		t.Fatalf("env = %v", m)
+	if got := envMap(env)["PULSE_SERVER"]; got != "unix:"+l.SoundSocket(s.Session) {
+		t.Fatalf("PULSE_SERVER = %q", got)
+	}
+	if l.SoundSocket(s.Session) == l.SoundSocket("claude-another") {
+		t.Fatal("two sessions share a sound server")
 	}
 }
 
-// The listings are pactl's, from a server with two sessions.
-func TestSoundDemandCountsOnlyTheSessionsOwnStreams(t *testing.T) {
+func TestSoundScriptMakesTheSessionsDevicesTheDefaults(t *testing.T) {
+	script := soundScript("/s/sock")
+	for _, line := range []string{"socket=/s/sock\n", "\nset-default-sink speaker\n", "\nset-default-source mic\n"} {
+		if !strings.Contains(script, line) {
+			t.Errorf("no %q in:\n%s", line, script)
+		}
+	}
+}
+
+// The listings are pactl's, while a call may run.
+func TestSoundDemandCountsOnlyTheAgentsStreams(t *testing.T) {
 	sources := parseShort("0\tother.mic\tmodule-remap-source.c\ts16le 1ch 48000Hz\tIDLE\n" +
-		"3\t" + soundSession + ".speaker.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n" +
-		"5\t" + soundSession + ".mic\tmodule-remap-source.c\ts16le 1ch 48000Hz\tRUNNING\n")
-	sinks := parseShort("1\t" + soundSession + ".speaker\tmodule-null-sink.c\ts16le 1ch 48000Hz\tIDLE\n" +
-		"2\t" + soundSession + ".mic-in\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n")
+		"3\tspeaker.monitor\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n" +
+		"5\tmic\tmodule-remap-source.c\ts16le 1ch 48000Hz\tRUNNING\n")
+	sinks := parseShort("1\tspeaker\tmodule-null-sink.c\ts16le 1ch 48000Hz\tIDLE\n" +
+		"2\tmic_in\tmodule-null-sink.c\ts16le 1ch 48000Hz\tRUNNING\n")
 	cases := map[string]struct {
 		outputs, inputs string
 		want            sound.State
@@ -38,20 +49,9 @@ func TestSoundDemandCountsOnlyTheSessionsOwnStreams(t *testing.T) {
 		"a call":                         {"4\t5\t9\tprotocol-native.c\tfloat32le 2ch\n", "6\t1\t9\tprotocol-native.c\tfloat32le 2ch\n", sound.State{Record: true, Play: true}},
 	}
 	for name, c := range cases {
-		if got := soundDemand(soundSession, sources, parseShort(c.outputs), sinks, parseShort(c.inputs)); got != c.want {
+		if got := soundDemand(sources, parseShort(c.outputs), sinks, parseShort(c.inputs)); got != c.want {
 			t.Errorf("%s: %+v, want %+v", name, got, c.want)
 		}
-	}
-}
-
-func TestLoadedForFindsASessionsModules(t *testing.T) {
-	modules := parseShort("0\tmodule-native-protocol-unix\tsocket=/x\t\n" +
-		"4\tmodule-null-sink\tsink_name=" + soundSession + ".speaker rate=48000 channels=1\t\n" +
-		"5\tmodule-null-sink\tsink_name=other.mic-in rate=48000\t\n" +
-		"6\tmodule-remap-source\tsource_name=" + soundSession + ".mic master=" + soundSession + ".mic-in.monitor\t\n")
-	got := loadedFor(modules, soundSession)
-	if len(got) != 2 || got[soundSession+".speaker"] != "4" || got[soundSession+".mic"] != "6" {
-		t.Fatalf("loadedFor = %v", got)
 	}
 }
 
