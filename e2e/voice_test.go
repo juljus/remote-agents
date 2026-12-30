@@ -407,3 +407,55 @@ func TestDictationOverABadLinkLosesNothing(t *testing.T) {
 		})
 	}
 }
+
+// opened lists when the laptop opened its microphone.
+func opened(t *testing.T) []time.Time {
+	t.Helper()
+	data, err := os.ReadFile(playedFile + ".opened")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var all []time.Time
+	for _, f := range strings.Fields(string(data)) {
+		s, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, time.UnixMilli(int64(s*1000)))
+	}
+	return all
+}
+
+func TestRealClaudeOpensTheMicrophoneSoon(t *testing.T) {
+	realVoice(t)
+	tm := startRealClaude(t, speech(t, "One two three."))
+	for _, which := range []string{"first", "second", "third"} {
+		before, mark, pressed := len(opened(t)), len(tm.text()), time.Now()
+		tm.send(" ")
+		// macOS waits before it repeats a key.
+		time.Sleep(400 * time.Millisecond)
+		var warm, listening time.Duration
+		for time.Since(pressed) < 2500*time.Millisecond {
+			tm.send(" ")
+			time.Sleep(30 * time.Millisecond)
+			seen := strings.Join(strings.Fields(tm.text()[mark:]), "")
+			if warm == 0 && strings.Contains(seen, "keepholding") {
+				warm = time.Since(pressed)
+			}
+			if listening == 0 && strings.Contains(seen, "listening") {
+				listening = time.Since(pressed)
+			}
+		}
+		all := opened(t)
+		if len(all) != before+1 {
+			t.Fatalf("the microphone opened %d times", len(all)-before)
+		}
+		// The first time, Claude itself takes a moment longer.
+		if took := all[before].Sub(pressed); took > 1500*time.Millisecond || which != "first" && took > 900*time.Millisecond {
+			t.Errorf("the %s time the microphone took %v", which, took)
+		}
+		t.Logf("%s: keep holding %v, listening %v, microphone told to open %v after the key went down", which, warm.Round(time.Millisecond), listening.Round(time.Millisecond), all[before].Sub(pressed).Round(time.Millisecond))
+		time.Sleep(4 * time.Second)
+	}
+	tm.quit()
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"remote-agents/internal/laptopfiles"
@@ -35,7 +36,7 @@ type Voice struct {
 	// Approver asks the user before a call hears the microphone; Reason is what it asks.
 	Approver laptopfiles.Approver
 	Reason   string
-	// Recording hears when the box starts and stops hearing the microphone.
+	// Recording hears when the microphone starts and stops being heard.
 	Recording func(bool)
 	// Notify tells the user something, and Logf the log.
 	Notify func(string)
@@ -65,12 +66,17 @@ func (v *Voice) Saw(p []byte) bool {
 	spare := held && v.boxHolds && len(bytes.Trim(p, " ")) == 0
 	v.mu.Unlock()
 	if changed {
-		select {
-		case v.wake <- struct{}{}:
-		default:
-		}
+		v.stir()
 	}
 	return spare
+}
+
+// stir has serve look at things again.
+func (v *Voice) stir() {
+	select {
+	case v.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (v *Voice) setBoxHolds(holds bool) { v.mu.Lock(); defer v.mu.Unlock(); v.boxHolds = holds }
@@ -145,8 +151,18 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 	}
 	// open guards the way from the microphone to the box.
 	var open gate
+	// hearing: the microphone hears since it was told to open.
+	var hearing atomic.Bool
+	var wakes waking
 	h := &helper{command: v.Helper, problem: report, heard: func(p []byte) {
-		switch open.now() {
+		way := open.now()
+		if way == shut {
+			wakes = waking{}
+		} else if !hearing.Load() && wakes.hears(p) {
+			hearing.Store(true)
+			v.stir()
+		}
+		switch way {
 		case toCall:
 			uplink.PutLive(p)
 		case toDictation:
@@ -178,7 +194,8 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 			stopAsking()
 		}
 	}()
-	was := shut
+	was, marked := shut, false
+	readied := false
 	// unanswered counts the holds the box has yet to say it took over.
 	unanswered := 0
 	timer := time.NewTimer(time.Hour)
@@ -187,7 +204,15 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 		now := time.Now()
 		v.mu.Lock()
 		d := r.decide(now, &v.hold)
+		held := v.hold.held(now)
 		v.mu.Unlock()
+		// The agent is about to ask for the microphone, if it dictates.
+		if held && !readied {
+			if err := h.getReady(); err != nil {
+				report(err)
+			}
+		}
+		readied = held
 		switch {
 		case d.ask && stopAsking == nil:
 			if left := laptopfiles.DeclineCoolDown - now.Sub(*declined); !declined.IsZero() && left > 0 {
@@ -208,13 +233,18 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 			uplink.Put(sound.HoldFrame(true))
 			unanswered++
 		}
+		if was == shut {
+			hearing.Store(false)
+		}
 		open.set(way)
 		if was == toDictation && was != way {
 			v.setBoxHolds(false)
 			uplink.Put(sound.HoldFrame(false))
 		}
-		if (way == shut) != (was == shut) {
-			v.Recording(way != shut)
+		// The mark tells the user they can speak.
+		if on := way != shut && hearing.Load(); on != marked {
+			marked = on
+			v.Recording(on)
 		}
 		was = way
 		if err := h.set(d.run); err != nil {
@@ -305,6 +335,22 @@ func readBox(ctx context.Context, r io.Reader, demands chan<- sound.State, holds
 			return fmt.Errorf("unexpected frame %q", f.Kind)
 		}
 	}
+}
+
+// mutedAfter is how much pure silence means a muted microphone, not one that
+// still wakes up.
+const mutedAfter = sound.BytesPerSec / 2
+
+// waking follows a microphone that just opened, which may give pure silence
+// for a moment before it hears.
+type waking struct{ silent int }
+
+func (w *waking) hears(pcm []byte) bool {
+	if len(bytes.Trim(pcm, "\x00")) > 0 {
+		return true
+	}
+	w.silent += len(pcm)
+	return w.silent >= mutedAfter
 }
 
 // way is where the microphone's sound goes.

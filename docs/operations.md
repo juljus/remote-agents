@@ -287,7 +287,10 @@ Each session on the box has a PulseAudio of its own, started by its launcher, wi
 a virtual microphone and speaker as the default devices. Programs find it by `PULSE_SERVER`, ALSA
 ones through its pulse plugin. The wrapper holds one more ssh, `remote-agents-box sound <session>`, that says when
 programs record or play and carries the sound, as 24 kHz mono. On the laptop a child process,
-`remote-agents audio-helper`, records and plays; for a call it cancels the speakers' echo.
+`remote-agents audio-helper`, records and plays; for a call it cancels the speakers' echo. It starts
+once you hold space and sets the microphone up, which opens only when a program records. The
+microphone in the terminal's corner appears with the first sound, so what you say from then on is
+heard.
 
 Dictation rides out a link that stalls for a few seconds. The laptop sends all it recorded, and
 the box keeps the space bar pressed for the agent, through the terminal attached to the session,

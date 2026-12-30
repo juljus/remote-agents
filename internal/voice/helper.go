@@ -33,6 +33,22 @@ type helperRun struct {
 	done  chan struct{}
 }
 
+// getReady starts the helper, which sets up what recording takes without
+// opening the microphone.
+func (h *helper) getReady() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running != nil {
+		return nil
+	}
+	run, err := h.start()
+	if err != nil {
+		return err
+	}
+	h.running = run
+	return run.w.Write(h.state.Frame(sound.Configure))
+}
+
 // set has the helper record and play as s says.
 func (h *helper) set(s sound.State) error {
 	h.mu.Lock()

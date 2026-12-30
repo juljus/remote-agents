@@ -1,7 +1,7 @@
 """Stands in for the laptop's audio helper in end-to-end tests: while told to
 record it hears the PCM file named by RA_E2E_SPEECH, then silence, or without
 one a loud steady sound; what it plays goes to the file its
-argument names."""
+argument names, and when it opened the microphone to that name with .opened."""
 import array
 import os
 import struct
@@ -46,6 +46,8 @@ while True:
     if head[:1] == b"a":
         played.write(payload)
     elif payload[0] & 1:
+        with open(sys.argv[1] + ".opened", "a") as log:
+            log.write(f"{time.time():.3f}\n")
         recording.set()
     else:
         recording.clear()

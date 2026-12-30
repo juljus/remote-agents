@@ -5,8 +5,9 @@ package macaudio
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc -mmacosx-version-min=14.0
-#cgo LDFLAGS: -framework Foundation -framework AVFoundation -framework AudioToolbox
+#cgo LDFLAGS: -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreAudio
 #import <AVFoundation/AVFoundation.h>
+#import <CoreAudio/CoreAudio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,13 @@ static AVAudioPlayerNode *player;
 static AVAudioFormat *wire; // mono float at the wire's rate
 static atomic_long queued; // frames scheduled on player and not yet played
 static id observer;
+
+// Setting an engine up takes longer than opening the microphone, so one for
+// dictation is kept set up. Until it starts, the microphone stays closed.
+static AVAudioEngine *dictation;
+static AVAudioConverter *dictationConverter;
+static AudioDeviceID dictationDevice; // the microphone it was set up for
+static double dictationRate;
 
 static char *describe(const char *what, NSError *e) {
 	return strdup([NSString stringWithFormat:@"%s: %@", what, e.localizedDescription ?: @"no reason given"].UTF8String);
@@ -32,6 +40,22 @@ static void stopEngine(void) {
 	[engine stop];
 	player = nil;
 	engine = nil;
+}
+
+static AudioDeviceID defaultMicrophone(void) {
+	AudioDeviceID device = kAudioObjectUnknown;
+	UInt32 size = sizeof device;
+	AudioObjectPropertyAddress what = {kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+	AudioObjectGetPropertyData(kAudioObjectSystemObject, &what, 0, NULL, &size, &device);
+	return device;
+}
+
+static double sampleRate(AudioDeviceID device) {
+	Float64 rate = 0;
+	UInt32 size = sizeof rate;
+	AudioObjectPropertyAddress what = {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+	AudioObjectGetPropertyData(device, &what, 0, NULL, &size, &rate);
+	return rate;
 }
 
 // Waits for the user when macOS has not asked them yet.
@@ -54,11 +78,11 @@ static bool mayRecord(void) {
 	}
 }
 
-// Sends the first channel of what the microphone hears to fd, which does not
+// Sends the first channel of what e's microphone hears to fd, which does not
 // block: sound nobody takes in time is dropped. A sink node hears each few
 // milliseconds as they come, where a tap gathers a tenth of a second first.
-static char *openMicrophone(int fd) {
-	AVAudioInputNode *input = engine.inputNode;
+static char *connectMicrophone(AVAudioEngine *e, int fd, AVAudioConverter **used) {
+	AVAudioInputNode *input = e.inputNode;
 	AVAudioFormat *from = [input outputFormatForBus:0];
 	if (from.sampleRate == 0 || from.channelCount == 0) {
 		return strdup("no microphone found");
@@ -96,9 +120,56 @@ static char *openMicrophone(int fd) {
 		}
 		return noErr;
 	}];
-	[engine attachNode:sink];
-	[engine connect:input to:sink format:from];
+	[e attachNode:sink];
+	[e connect:input to:sink format:from];
+	*used = converter;
 	return NULL;
+}
+
+// Has dictation set up for the microphone in use now. Returns NULL or why not.
+static char *setUpDictation(int micFd) {
+	AudioDeviceID device = defaultMicrophone();
+	double rate = sampleRate(device);
+	if (dictation != nil && device == dictationDevice && rate == dictationRate) {
+		return NULL;
+	}
+	AVAudioEngine *e = [[AVAudioEngine alloc] init];
+	AVAudioConverter *converter = nil;
+	char *err = connectMicrophone(e, micFd, &converter);
+	if (err != NULL) {
+		dictation = nil;
+		return err;
+	}
+	[e prepare];
+	dictation = e;
+	dictationConverter = converter;
+	dictationDevice = device;
+	dictationRate = rate;
+	return NULL;
+}
+
+// The sound devices changed under it.
+static void forgetDictation(void) { dictation = nil; }
+
+// Sets dictation up ahead of its use, without asking the user for anything.
+static void getReady(double rate, int micFd) {
+	@autoreleasepool {
+		if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
+			return;
+		}
+		wire = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
+		// What is wrong is told once the microphone is to open.
+		free(setUpDictation(micFd));
+	}
+}
+
+static void watchDevices(int changedFd) {
+	AVAudioEngine *current = engine;
+	observer = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification object:current queue:nil usingBlock:^(NSNotification *n) {
+		if (!current.isRunning) {
+			(void)write(changedFd, "c", 1);
+		}
+	}];
 }
 
 // Records to micFd and plays as told, replacing what ran before. A byte goes
@@ -114,9 +185,29 @@ static char *configure(bool record, bool play, double rate, int micFd, int chang
 			return strdup("macOS denies this terminal the microphone; allow it in System Settings > Privacy & Security > Microphone");
 		}
 		wire = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
-		engine = [[AVAudioEngine alloc] init];
 		NSError *e = nil;
 		char *err = NULL;
+		if (record && !play) {
+			if ((err = setUpDictation(micFd)) != NULL) {
+				return err;
+			}
+			[dictationConverter reset];
+			if (![dictation startAndReturnError:&e]) {
+				// What was set up may have gone stale, as over a sleep of the Mac.
+				dictation = nil;
+				if ((err = setUpDictation(micFd)) != NULL) {
+					return err;
+				}
+				if (![dictation startAndReturnError:&e]) {
+					dictation = nil;
+					return describe("the microphone could not open", e);
+				}
+			}
+			engine = dictation;
+			watchDevices(changedFd);
+			return NULL;
+		}
+		engine = [[AVAudioEngine alloc] init];
 		if (record && play) {
 			// The unit that cancels the echo is the output's too, which must exist first.
 			(void)engine.outputNode;
@@ -138,7 +229,8 @@ static char *configure(bool record, bool play, double rate, int micFd, int chang
 				[engine connect:engine.mainMixerNode to:engine.outputNode format:[[AVAudioFormat alloc] initStandardFormatWithSampleRate:[engine.inputNode outputFormatForBus:0].sampleRate channels:1]];
 			}
 		}
-		if (record && (err = openMicrophone(micFd)) != NULL) {
+		AVAudioConverter *converter = nil;
+		if (record && (err = connectMicrophone(engine, micFd, &converter)) != NULL) {
 			stopEngine();
 			return err;
 		}
@@ -148,12 +240,7 @@ static char *configure(bool record, bool play, double rate, int micFd, int chang
 			stopEngine();
 			return err;
 		}
-		AVAudioEngine *current = engine;
-		observer = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification object:current queue:nil usingBlock:^(NSNotification *n) {
-			if (!current.isRunning) {
-				(void)write(changedFd, "c", 1);
-			}
-		}];
+		watchDevices(changedFd);
 		atomic_store(&queued, 0);
 		[player play];
 		return NULL;
@@ -221,7 +308,8 @@ func pipe() (*os.File, int, error) {
 	return os.NewFile(uintptr(p[0]), "audio"), p[1], nil
 }
 
-// Serve is the audio helper: it records and plays as the Configure frames on
+// Serve is the audio helper, which is told to do nothing to have it get
+// ready: it records and plays as the Configure frames on
 // in say, plays in's Audio, and sends what it hears and what goes wrong to
 // out, until in ends.
 func Serve(in io.Reader, out io.Writer) error {
@@ -274,6 +362,9 @@ func Serve(in io.Reader, out io.Writer) error {
 			defer C.free(unsafe.Pointer(cerr))
 			return w.Write(sound.Frame{Kind: sound.Problem, Payload: []byte(C.GoString(cerr))})
 		}
+		if state == (sound.State{}) {
+			C.getReady(sound.Rate, C.int(micFd))
+		}
 		return nil
 	}
 	for {
@@ -285,6 +376,7 @@ func Serve(in io.Reader, out io.Writer) error {
 			}
 			return err
 		case <-changes:
+			C.forgetDictation()
 			if err := configure(); err != nil {
 				return err
 			}

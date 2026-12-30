@@ -204,11 +204,14 @@ func inUse(name string, devices, streams []listed) bool {
 
 func readDemand(l boxlayout.Layout, session string) (sound.State, error) {
 	var lists [4][]listed
+	var errs [4]error
+	var wg sync.WaitGroup
 	for i, what := range []string{"sources", "source-outputs", "sinks", "sink-inputs"} {
-		var err error
-		if lists[i], err = listShort(l, session, what); err != nil {
-			return sound.State{}, err
-		}
+		wg.Go(func() { lists[i], errs[i] = listShort(l, session, what) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs[:]...); err != nil {
+		return sound.State{}, err
 	}
 	return soundDemand(lists[0], lists[1], lists[2], lists[3]), nil
 }

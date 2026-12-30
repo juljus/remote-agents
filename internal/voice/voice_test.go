@@ -317,3 +317,43 @@ func TestReadBoxRefusesWhatTheBoxMayNotSend(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAMicrophoneThatWakesUpIsNotHearingYet(t *testing.T) {
+	silence := make([]byte, sound.ChunkBytes)
+	var w waking
+	for range 10 {
+		if w.hears(silence) {
+			t.Fatal("silence counts as hearing")
+		}
+	}
+	if !w.hears([]byte{0, 0, 1, 0}) {
+		t.Fatal("sound does not count as hearing")
+	}
+	w = waking{}
+	n := 0
+	for !w.hears(silence) {
+		n++
+	}
+	if n != 24 {
+		t.Fatalf("a muted microphone is marked after %d chunks", n+1)
+	}
+}
+
+func TestVoiceMarksTheRecordingOnlyOnceItHears(t *testing.T) {
+	r := newRig(t, "works")
+	release := make(chan struct{})
+	go r.holdSpace(release)
+	time.Sleep(200 * time.Millisecond)
+	if len(r.recording) > 0 || len(r.heard) > 0 {
+		t.Fatal("holding space alone opened the microphone")
+	}
+	r.demand(sound.State{Record: true})
+	await(t, "the microphone", r.heard)
+	if !await(t, "the recording mark", r.recording) {
+		t.Fatal("the mark said not recording")
+	}
+	close(release)
+	if await(t, "the mark to go", r.recording) {
+		t.Fatal("the mark came twice")
+	}
+}
