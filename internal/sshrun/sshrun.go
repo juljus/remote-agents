@@ -63,6 +63,12 @@ func SendFileArgv(ssh string, b Box) []string {
 	return argv(ssh, []string{"-T"}, b.Host, b.command("send-file"))
 }
 
+// SoundArgv carries session's microphone and speaker over its stdio;
+// session is a valid session name, so shell-safe.
+func SoundArgv(ssh string, b Box, session string) []string {
+	return argv(ssh, []string{"-T"}, b.Host, b.command("sound", session))
+}
+
 func ExecArgv(ssh string, b Box, token string, tty bool) []string {
 	opts := []string{"-T"}
 	if tty {

@@ -118,6 +118,9 @@ func (l Layout) SessionSavesDir() string { return l.state("session-saves") }
 // WriteBackLock is held by the one link holder that sends the copies back.
 func (l Layout) WriteBackLock() string { return l.state("write-back.lock") }
 
+// SoundSocket is where the install's sound server listens.
+func (l Layout) SoundSocket() string { return l.state("sound.sock") }
+
 // The reaper's files: hook reports and the launcher's status per shpool
 // session, records of reaped agent sessions, its log and its config.
 func (l Layout) ActivityDir() string { return l.state("activity") }

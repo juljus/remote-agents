@@ -1,0 +1,13 @@
+[Unit]
+Description=@NAME@ virtual microphones and speakers
+
+[Service]
+Type=simple
+# Its own runtime and state dirs keep it apart from any PulseAudio of the user's.
+Environment=PULSE_RUNTIME_PATH=%h/.local/state/@NAME@/pulse PULSE_STATE_PATH=%h/.local/state/@NAME@/pulse
+ExecStart=/usr/bin/pulseaudio -n -F %h/.config/@NAME@/sound.pa --daemonize=no --use-pid-file=no --exit-idle-time=-1 --disable-shm=yes --log-target=stderr
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target
