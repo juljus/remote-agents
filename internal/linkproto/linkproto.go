@@ -40,6 +40,8 @@ var (
 	ErrLinkDown = errors.New("laptop link is down")
 	// ErrNoTerminal means no laptop terminal is registered for the hook's session.
 	ErrNoTerminal = errors.New("no laptop terminal registered for this session")
+	// ErrNotTaken means cmux did not take the hook, though it might later.
+	ErrNotTaken = errors.New("cmux did not take the hook")
 	// ErrRefused means the laptop will not do what was asked, however often it is asked.
 	ErrRefused = errors.New("refused")
 	// ErrSuperseded is a refusal of a write-back from a box file the laptop
@@ -145,6 +147,7 @@ const (
 	codeFailed     errorCode = "failed"
 	codeNoTerminal errorCode = "no_terminal"
 	codeLinkDown   errorCode = "link_down"
+	codeNotTaken   errorCode = "not_taken"
 	codeRefused    errorCode = "refused"
 	codeSuperseded errorCode = "superseded"
 )
@@ -168,6 +171,8 @@ func (r Response) Err() error {
 		return fmt.Errorf("%w: %s", ErrNoTerminal, r.Error)
 	case codeLinkDown:
 		return fmt.Errorf("%w: %s", ErrLinkDown, r.Error)
+	case codeNotTaken:
+		return fmt.Errorf("%w: %s", ErrNotTaken, r.Error)
 	case codeRefused:
 		return refusal{"laptop: " + r.Error}
 	case codeSuperseded:
@@ -237,13 +242,15 @@ func (s superseded) Unwrap() []error { return []error{ErrSuperseded, ErrRefused}
 // Superseded makes err, which says why, a superseded refusal the box sees as one.
 func Superseded(err error) error { return superseded{err.Error()} }
 
-// Failure is the response that carries err; ErrNoTerminal, ErrSuperseded
-// and ErrRefused keep their codes.
+// Failure is the response that carries err; ErrNoTerminal, ErrNotTaken,
+// ErrSuperseded and ErrRefused keep their codes.
 func Failure(err error) Response {
 	code := codeFailed
 	switch {
 	case errors.Is(err, ErrNoTerminal):
 		code = codeNoTerminal
+	case errors.Is(err, ErrNotTaken):
+		code = codeNotTaken
 	case errors.Is(err, ErrSuperseded):
 		code = codeSuperseded
 	case errors.Is(err, ErrRefused):

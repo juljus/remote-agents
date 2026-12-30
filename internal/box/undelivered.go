@@ -17,11 +17,15 @@ import (
 
 // A hook that says a session waits for its user is kept until the laptop has
 // it: one sent while the link is down, or killed by the agent's timeout on a
-// link that is going down, goes out once the link and the terminal are back.
+// link that is going down, goes out once the link and the terminal are back,
+// and one cmux did not take, as when its queue is full, is offered again.
 // The user going on in the session makes it moot.
 
 // UndeliveredPoll is how often the link holder looks for kept hooks.
 const UndeliveredPoll = 2 * time.Second
+
+// undeliveredBackoff is the longest wait between offers of a hook cmux does not take.
+const undeliveredBackoff = time.Minute
 
 // undeliveredTimeout bounds one try to deliver a kept hook, whose session's
 // own hooks wait for it.
@@ -52,9 +56,28 @@ func effectOf(argv []string) hookEffect {
 	return hookOther
 }
 
-// undelivered reports whether err means the laptop never got the hook.
+// undelivered reports whether err means cmux never got the hook, but may yet.
 func undelivered(err error) bool {
-	return errors.Is(err, linkproto.ErrLinkDown) || errors.Is(err, linkproto.ErrNoTerminal)
+	return errors.Is(err, linkproto.ErrLinkDown) || errors.Is(err, linkproto.ErrNoTerminal) || errors.Is(err, linkproto.ErrNotTaken)
+}
+
+// backoff paces the offers of each kept hook that cmux does not take.
+type backoff map[string]struct {
+	next time.Time
+	wait time.Duration
+}
+
+func (b backoff) due(path string, now time.Time) bool { return !now.Before(b[path].next) }
+
+func (b backoff) offered(path string, taken bool, now time.Time) {
+	if taken {
+		delete(b, path)
+		return
+	}
+	e := b[path]
+	e.wait = min(max(2*e.wait, UndeliveredPoll), undeliveredBackoff)
+	e.next = now.Add(e.wait)
+	b[path] = e
 }
 
 // sendHook sends a session's hook to the laptop, keeping it meanwhile if it
@@ -104,6 +127,7 @@ func sendHook(ctx context.Context, l boxlayout.Layout, laptop Laptop, req linkpr
 func deliverKeptHooks(ctx context.Context, l boxlayout.Layout, laptop Laptop, poll time.Duration, logf func(string, ...any)) {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
+	offers := backoff{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -116,7 +140,14 @@ func deliverKeptHooks(ctx context.Context, l boxlayout.Layout, laptop Laptop, po
 			return
 		}
 		for _, path := range paths {
-			if err := deliverKeptHook(ctx, path, laptop); err != nil {
+			if !offers.due(path, time.Now()) {
+				continue
+			}
+			err := deliverKeptHook(ctx, path, laptop)
+			// The laptop logs why.
+			refused := errors.Is(err, linkproto.ErrNotTaken)
+			offers.offered(path, !refused, time.Now())
+			if err != nil && !refused {
 				logf("kept hook %s: %v", strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), err)
 			}
 		}
@@ -124,7 +155,8 @@ func deliverKeptHooks(ctx context.Context, l boxlayout.Layout, laptop Laptop, po
 }
 
 // deliverKeptHook sends the hook kept at path, unless the session is sending
-// one itself. It stays for the next try only if the laptop never got it.
+// one itself. It stays for the next try only if cmux never got it, which is
+// an error only when cmux did not take it.
 func deliverKeptHook(ctx context.Context, path string, laptop Laptop) error {
 	lock, err := os.OpenFile(lockPath(path), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -149,6 +181,9 @@ func deliverKeptHook(ctx context.Context, path string, laptop Laptop) error {
 	ctx, cancel := context.WithTimeout(ctx, undeliveredTimeout)
 	defer cancel()
 	res, err := laptop.Hook(ctx, req)
+	if errors.Is(err, linkproto.ErrNotTaken) {
+		return err
+	}
 	if undelivered(err) {
 		return nil
 	}

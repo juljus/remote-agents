@@ -25,13 +25,11 @@ type Hook struct {
 	Argv []string
 	// Env holds the variables cmux's command sets for the call.
 	Env map[string]string
-	// Quiet is set when cmux's command answers "{}" in place of the call's
-	// failure, so that a cmux hiccup never fails the agent's hook.
+	// Quiet is set when cmux's command hides the call's failure from the
+	// agent, so that a cmux hiccup never fails the agent's hook. The box then
+	// answers for it, and decides whether to try again.
 	Quiet bool
 }
-
-// quietAnswer is what a quiet hook prints when its call fails.
-var quietAnswer = []byte("{}\n")
 
 type Executor struct {
 	// BaseEnv is the wrapper's environment; Env, cmux's launch environment
@@ -41,8 +39,7 @@ type Executor struct {
 	// Allowed are the hooks cmux injected. The cmux CLI can also drive
 	// terminals, so the box may reach nothing else.
 	Allowed []Hook
-	// Logf notes the quiet hooks that may never have reached cmux, whose
-	// failures the agent is not told of.
+	// Logf notes the quiet hooks that may never have reached cmux.
 	Logf func(format string, args ...any)
 }
 
@@ -62,18 +59,17 @@ func (e Executor) Run(ctx context.Context, req linkproto.HookRequest) (linkproto
 		return res, err
 	}
 	name, took := strings.Join(req.Argv, " "), time.Since(start).Round(time.Millisecond)
-	switch {
-	case err != nil:
-		e.Logf("cmux %s failed after %v: %v", name, took, err)
-	case res.ExitCode != 0:
-		e.Logf("cmux %s failed after %v: exit %d: %s", name, took, res.ExitCode, bytes.TrimSpace(res.Stderr))
-	case took >= slowHook:
-		e.Logf("cmux %s took %v, so cmux may have missed it", name, took)
-		return res, nil
-	default:
-		return res, nil
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("exit %d: %s", res.ExitCode, bytes.TrimSpace(res.Stderr))
 	}
-	return linkproto.HookResult{Stdout: quietAnswer}, nil
+	if err != nil {
+		e.Logf("cmux %s failed after %v: %v", name, took, err)
+		return linkproto.HookResult{}, fmt.Errorf("%w: %w", linkproto.ErrNotTaken, err)
+	}
+	if took >= slowHook {
+		e.Logf("cmux %s took %v, so cmux may have missed it", name, took)
+	}
+	return res, nil
 }
 
 func (e Executor) run(ctx context.Context, hook Hook, req linkproto.HookRequest) (linkproto.HookResult, error) {

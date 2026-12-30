@@ -210,6 +210,13 @@ func cmuxHook(ctx context.Context, l boxlayout.Layout, args []string, stdio IO, 
 		return 1
 	}
 	res, err := sendHook(ctx, l, laptop, linkproto.HookRequest{Session: session, Argv: args, Stdin: stdin})
+	if errors.Is(err, linkproto.ErrNotTaken) {
+		// What cmux's own hook commands answer when its CLI fails.
+		if _, err := fmt.Fprintln(stdio.Stdout, "{}"); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if undelivered(err) {
 		fmt.Fprintf(stdio.Stderr, "cmux (remote-agents): hook not delivered: %v\n", err)
 		return 0

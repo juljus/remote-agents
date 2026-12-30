@@ -17,7 +17,7 @@ the [README](../README.md) leaves out. [Accounts](accounts.md) and the
   the link daemon gives box sessions the laptop's clipboard and browser, carries OAuth logins
   started on the box back to it, and forwards status events to cmux if you use it. The box keeps
   the last "finished" or "needs you" event a session could not deliver, and sends it once the link
-  and the session's terminal are back, unless the session has moved on.
+  and the session's terminal are back and cmux takes it, unless the session has moved on.
 
 ## Requirements
 

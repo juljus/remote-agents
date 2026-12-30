@@ -428,7 +428,7 @@ func runSession(e env, s spec.Spec, hint string, hooks *hookexec.Executor, stand
 			}
 			res, err := hooks.Run(ctx, req)
 			// Only hooks cmux injected run, so only their payloads name the session.
-			if err == nil {
+			if err == nil || errors.Is(err, linkproto.ErrNotTaken) {
 				if oerr := tracker.ObserveHook(req.Stdin); oerr != nil {
 					logger.Printf("%s: %v", s.Session, oerr)
 				}

@@ -2,6 +2,7 @@ package hookexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,8 +63,8 @@ func TestRefusesArgvCmuxDidNotInject(t *testing.T) {
 	}
 }
 
-// cmux's own hook commands answer "{}" when its CLI fails; quiet hooks do too.
-func TestQuietHookHidesFailureFromTheAgentButLogsIt(t *testing.T) {
+// cmux's own hook commands hide its CLI's failures; the box does so for quiet hooks.
+func TestQuietHookThatFailsWasNotTaken(t *testing.T) {
 	var logged []string
 	e := Executor{
 		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
@@ -74,12 +75,12 @@ func TestQuietHookHidesFailureFromTheAgentButLogsIt(t *testing.T) {
 		},
 	}
 	res, err := e.Run(context.Background(), linkproto.HookRequest{Argv: []string{"hooks", "enqueue", "claude", "stop"}})
-	if err != nil || string(res.Stdout) != "{}\n" || len(res.Stderr) != 0 || res.ExitCode != 0 {
+	if !errors.Is(err, linkproto.ErrNotTaken) {
 		t.Fatalf("result = %q / %q / %d, err %v", res.Stdout, res.Stderr, res.ExitCode, err)
 	}
 	e.Env = fixedEnv(map[string]string{BinEnvVar: "cmux"})
 	res, err = e.Run(context.Background(), linkproto.HookRequest{Argv: []string{"hooks", "claude", "inbox-drain"}})
-	if err != nil || string(res.Stdout) != "{}\n" {
+	if !errors.Is(err, linkproto.ErrNotTaken) {
 		t.Fatalf("unrunnable quiet hook: %q, err %v", res.Stdout, err)
 	}
 	if len(logged) != 2 || !strings.Contains(logged[0], "hooks enqueue claude stop") || !strings.Contains(logged[0], "exit 3: problem") ||

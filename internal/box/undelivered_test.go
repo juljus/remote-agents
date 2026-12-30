@@ -2,11 +2,13 @@ package box
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"remote-agents/internal/boxlayout"
 	"remote-agents/internal/linkproto"
@@ -44,7 +46,7 @@ func deliverKept(t *testing.T, l boxlayout.Layout, laptop Laptop) {
 	if err := os.MkdirAll(l.ActivityDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverKeptHook(context.Background(), l.Undelivered("claude-abc"), laptop); err != nil {
+	if err := deliverKeptHook(context.Background(), l.Undelivered("claude-abc"), laptop); err != nil && !errors.Is(err, linkproto.ErrNotTaken) {
 		t.Fatal(err)
 	}
 }
@@ -52,6 +54,7 @@ func deliverKept(t *testing.T, l boxlayout.Layout, laptop Laptop) {
 func TestHooksMissedWhileDownArriveOnceTheLaptopIsBack(t *testing.T) {
 	noTerminal := fmt.Errorf("%w: claude-abc", linkproto.ErrNoTerminal)
 	linkDown := fmt.Errorf("%w: gone", linkproto.ErrLinkDown)
+	notTaken := linkproto.Failure(fmt.Errorf("%w: exit 1: queue_full", linkproto.ErrNotTaken)).Err()
 	cases := map[string]struct {
 		missed []string
 		want   []string
@@ -67,7 +70,7 @@ func TestHooksMissedWhileDownArriveOnceTheLaptopIsBack(t *testing.T) {
 		"finished, then a subagent did":   {[]string{"stop", "feed"}, []string{"stop 0"}},
 	}
 	for name, tc := range cases {
-		for _, fail := range []error{noTerminal, linkDown} {
+		for _, fail := range []error{noTerminal, linkDown, notTaken} {
 			t.Run(name+"/"+strings.Fields(fail.Error())[0], func(t *testing.T) {
 				l, laptop := testLayout(t), newHookLaptop()
 				laptop.fail = fail
@@ -115,5 +118,37 @@ func TestAHookKilledWhileSendingIsKept(t *testing.T) {
 	hookOf(t, l, laptop, "stop", "x")
 	if !kept || len(laptop.got) != 1 {
 		t.Fatalf("kept %v, got %q", kept, laptop.got)
+	}
+}
+
+func TestAHookCmuxDoesNotTakeNeverFailsTheAgent(t *testing.T) {
+	laptop := newHookLaptop()
+	laptop.fail = linkproto.ErrNotTaken
+	for _, event := range []string{"stop", "pre-tool-use"} {
+		r := runShim(t, "cmux", []string{"hooks", "enqueue", "claude", event}, "{}", laptop, map[string]string{SessionEnvVar: "claude-abc"})
+		if r.code != 0 || r.stdout != "{}\n" || r.stderr != "" {
+			t.Errorf("%s = %+v", event, r)
+		}
+	}
+}
+
+func TestOffersOfARefusedHookSpreadOut(t *testing.T) {
+	b, now := backoff{}, time.Unix(1000, 0)
+	var waits []time.Duration
+	for range 7 {
+		b.offered("a", false, now)
+		wait := time.Duration(0)
+		for !b.due("a", now.Add(wait)) {
+			wait += time.Second
+		}
+		waits = append(waits, wait)
+		now = now.Add(wait)
+	}
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("waits %v, want %v", waits, want)
+	}
+	if b.offered("a", true, now); !b.due("a", now) || !b.due("b", now) {
+		t.Fatal("a hook cmux took still holds up the next")
 	}
 }

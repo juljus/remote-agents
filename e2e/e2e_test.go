@@ -181,12 +181,13 @@ exec %q "$@"`, blockFile, host, realSSH)); err != nil {
 	}
 	sessionEnv = []string{"RA_E2E_APPROVER=" + approver, "RA_E2E_AUDIO=" + audioHelper}
 	fakeCmux := filepath.Join(work, "cmux")
-	if err := writeExec(fakeCmux, fmt.Sprintf(`echo "$* surface=$CMUX_SURFACE_ID pid=$CMUX_CLAUDE_PID custom=$CMUX_CUSTOM_CLAUDE_PATH codexpid=$CMUX_CODEX_PID launch=$CMUX_AGENT_LAUNCH_KIND stdin=$(cat)" >> %q; printf '{"ok":true}'`, hookLog)); err != nil {
+	if err := writeExec(fakeCmux, fmt.Sprintf(`[ ! -e "$0.full" ] || { echo "Error: queue_full" >&2; exit 1; }
+echo "$* surface=$CMUX_SURFACE_ID pid=$CMUX_CLAUDE_PID custom=$CMUX_CUSTOM_CLAUDE_PATH codexpid=$CMUX_CODEX_PID launch=$CMUX_AGENT_LAUNCH_KIND stdin=$(cat)" >> %q; printf '{"ok":true}'`, hookLog)); err != nil {
 		return 0, err
 	}
 	fakeWrapper := filepath.Join(work, "cmux-claude-wrapper")
 	if err := writeExec(fakeWrapper, fmt.Sprintf(`export CMUX_SURFACE_ID=e2e-surface CMUX_CLAUDE_HOOK_CMUX_BIN=%q CMUX_CLAUDE_PID=$$ CMUX_AGENT_LAUNCH_EXECUTABLE="$CMUX_CUSTOM_CLAUDE_PATH"
-exec "$CMUX_CUSTOM_CLAUDE_PATH" --settings '{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"\"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}\" hooks claude session-start"}]}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"\"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}\" hooks claude stop"}]}]}}' "$@"`, fakeCmux)); err != nil {
+exec "$CMUX_CUSTOM_CLAUDE_PATH" --settings '{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"\"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}\" hooks claude session-start"}]}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"\"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}\" hooks claude stop 2>/dev/null || echo '\''{}'\''"}]}]}}' "$@"`, fakeCmux)); err != nil {
 		return 0, err
 	}
 	// Stands in for the browser: records each URL and fetches the laptop-local ones.
@@ -917,6 +918,44 @@ func TestAFinishMissedWithoutATerminalReachesTheNextOne(t *testing.T) {
 	}
 	back.send("exit 0\r")
 	back.wait(10 * time.Second)
+}
+
+// cmux refuses hooks while its queue is full.
+func TestAFinishCmuxRefusesIsOfferedAgain(t *testing.T) {
+	full := filepath.Join(filepath.Dir(hookLog), "cmux.full")
+	tm := start(t, "rfakeclaude")
+	id := tm.expect(`fake-claude session=(`+uuidRe+`)`, 20*time.Second)[1]
+	finishes := func() int {
+		data, err := os.ReadFile(hookLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), `{"session_id":"`+id+`","hook_event_name":"stop"}`)
+	}
+	if err := os.WriteFile(full, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(full)
+	tm.send("hook stop\r")
+	tm.expect(`\{\}\s+hook exit=0`, 10*time.Second)
+	time.Sleep(3 * time.Second)
+	if n := finishes(); n != 0 {
+		t.Fatalf("a full cmux took %d finishes", n)
+	}
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); finishes() == 0; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the finish was never offered again")
+		}
+	}
+	time.Sleep(5 * time.Second)
+	if n := finishes(); n != 1 {
+		t.Fatalf("cmux got the finish %d times", n)
+	}
+	tm.send("exit 0\r")
+	tm.wait(10 * time.Second)
 }
 
 func TestLinkServesClipboard(t *testing.T) {
