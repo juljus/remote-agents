@@ -805,10 +805,10 @@ func cup(row, col int) string { return "\x1b[" + strconv.Itoa(row) + ";" + strco
 
 // restorer holds what it takes to leave the cursor and come back to it.
 type restorer struct {
-	cols, rows     int
-	row, col, top  int
-	pen            pen
-	charset        charset
+	cols, rows               int
+	row, col, top            int
+	pen                      pen
+	charset                  charset
 	origin, insert, autowrap bool
 	link                     string
 	// bg is the background of the blank corner cells.
