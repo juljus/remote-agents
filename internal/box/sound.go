@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"remote-agents/internal/boxlayout"
@@ -252,8 +253,13 @@ func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader
 		}
 	}()
 
+	var playing atomic.Bool
+	wg.Go(func() {
+		if err := relaySpeaker(ctx, l, session, w, &playing); err != nil {
+			cancel(err)
+		}
+	})
 	var told sound.State
-	var stopSpeaker context.CancelFunc
 	for {
 		now, err := readDemand(l, session)
 		if err != nil {
@@ -264,24 +270,10 @@ func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader
 				return err
 			}
 		}
-		if now.Play && stopSpeaker == nil {
-			speakerCtx, stop := context.WithCancel(ctx)
-			stopSpeaker = stop
-			wg.Go(func() {
-				if err := relaySpeaker(speakerCtx, l, session, w); err != nil {
-					cancel(err)
-				}
-			})
-		} else if !now.Play && stopSpeaker != nil {
-			stopSpeaker()
-			stopSpeaker = nil
-		}
 		told = now
+		playing.Store(now.Play)
 		select {
 		case <-ctx.Done():
-			if stopSpeaker != nil {
-				stopSpeaker()
-			}
 			if cause := context.Cause(ctx); !errors.Is(cause, errLaptopGone) && !errors.Is(cause, context.Canceled) {
 				return cause
 			}
@@ -349,8 +341,11 @@ func playMicrophone(ctx context.Context, l boxlayout.Layout, session string, hea
 	return fmt.Errorf("playing the microphone: %w", err)
 }
 
-// relaySpeaker sends what the session plays until ctx ends.
-func relaySpeaker(ctx context.Context, l boxlayout.Layout, session string, w *sound.Writer) error {
+// relaySpeaker sends the speaker's sound while playing is set, until ctx
+// ends. It listens throughout: the server renders as far ahead as its most
+// patient client lets it, so a listener that came with the sound would miss
+// the start.
+func relaySpeaker(ctx context.Context, l boxlayout.Layout, session string, w *sound.Writer, playing *atomic.Bool) error {
 	cmd := soundCommand(ctx, l, "parec", append([]string{"--device=" + speaker(session) + ".monitor", latencyArg(speakerLatency)}, pcmArgs...)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -359,7 +354,13 @@ func relaySpeaker(ctx context.Context, l boxlayout.Layout, session string, w *so
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting the speaker: %w", err)
 	}
-	err = errors.Join(sound.Pump(w, stdout), cmd.Wait())
+	send := func(p []byte) error {
+		if !playing.Load() {
+			return nil
+		}
+		return w.Write(sound.Frame{Kind: sound.Audio, Payload: p})
+	}
+	err = errors.Join(sound.Chunks(stdout, send), cmd.Wait())
 	if ctx.Err() != nil {
 		return nil
 	}

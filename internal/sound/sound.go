@@ -113,6 +113,12 @@ func Read(r io.Reader) (Frame, error) {
 
 // Pump sends the PCM read from r as Audio frames until r ends.
 func Pump(w *Writer, r io.Reader) error {
+	return Chunks(r, func(p []byte) error { return w.Write(Frame{Kind: Audio, Payload: p}) })
+}
+
+// Chunks passes the PCM read from r to send, whole samples and at most
+// ChunkBytes at a time, until r ends. send may not keep the chunk.
+func Chunks(r io.Reader, send func([]byte) error) error {
 	buf := make([]byte, ChunkBytes)
 	have := 0
 	for {
@@ -120,7 +126,7 @@ func Pump(w *Writer, r io.Reader) error {
 		have += n
 		// A sample split between reads waits for its other half.
 		if whole := have &^ 1; whole > 0 {
-			if werr := w.Write(Frame{Kind: Audio, Payload: buf[:whole]}); werr != nil {
+			if werr := send(buf[:whole]); werr != nil {
 				return werr
 			}
 			have = copy(buf, buf[whole:have])

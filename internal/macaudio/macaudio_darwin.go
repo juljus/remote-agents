@@ -15,7 +15,6 @@ package macaudio
 static AVAudioEngine *engine;
 static AVAudioPlayerNode *player;
 static AVAudioFormat *wire; // mono float at the wire's rate
-static bool tapped;
 static atomic_long queued; // frames scheduled on player and not yet played
 static id observer;
 
@@ -29,10 +28,6 @@ static void stopEngine(void) {
 	}
 	[[NSNotificationCenter defaultCenter] removeObserver:observer];
 	observer = nil;
-	if (tapped) {
-		[engine.inputNode removeTapOnBus:0];
-		tapped = false;
-	}
 	[player stop];
 	[engine stop];
 	player = nil;
@@ -60,8 +55,9 @@ static bool mayRecord(void) {
 }
 
 // Sends the first channel of what the microphone hears to fd, which does not
-// block: sound nobody takes in time is dropped.
-static char *tapMicrophone(int fd) {
+// block: sound nobody takes in time is dropped. A sink node hears each few
+// milliseconds as they come, where a tap gathers a tenth of a second first.
+static char *openMicrophone(int fd) {
 	AVAudioInputNode *input = engine.inputNode;
 	AVAudioFormat *from = [input outputFormatForBus:0];
 	if (from.sampleRate == 0 || from.channelCount == 0) {
@@ -73,18 +69,21 @@ static char *tapMicrophone(int fd) {
 	if (converter == nil) {
 		return strdup("the microphone's format cannot be converted");
 	}
-	double ratio = to.sampleRate / from.sampleRate;
-	[input installTapOnBus:0 bufferSize:(AVAudioFrameCount)(from.sampleRate / 50) format:from block:^(AVAudioPCMBuffer *heard, AVAudioTime *when) {
-		if (heard.floatChannelData == NULL || heard.frameLength == 0) {
-			return;
+	// One render never brings more than this; the block runs on the audio thread, so it allocates no buffers.
+	AVAudioFrameCount most = 8192;
+	AVAudioPCMBuffer *one = [[AVAudioPCMBuffer alloc] initWithPCMFormat:mono frameCapacity:most];
+	AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:to frameCapacity:(AVAudioFrameCount)(most * to.sampleRate / from.sampleRate) + 64];
+	AVAudioSinkNode *sink = [[AVAudioSinkNode alloc] initWithReceiverBlock:^OSStatus(const AudioTimeStamp *when, AVAudioFrameCount frames, const AudioBufferList *heard) {
+		if (heard->mNumberBuffers == 0 || heard->mBuffers[0].mData == NULL || frames > most) {
+			return noErr;
 		}
-		AVAudioPCMBuffer *one = [[AVAudioPCMBuffer alloc] initWithPCMFormat:mono frameCapacity:heard.frameLength];
-		one.frameLength = heard.frameLength;
-		const float *src = heard.floatChannelData[0];
-		for (AVAudioFrameCount i = 0; i < heard.frameLength; i++) {
-			one.floatChannelData[0][i] = src[i * heard.stride];
+		one.frameLength = frames;
+		const float *src = heard->mBuffers[0].mData;
+		UInt32 stride = heard->mBuffers[0].mNumberChannels;
+		for (AVAudioFrameCount i = 0; i < frames; i++) {
+			one.floatChannelData[0][i] = src[i * stride];
 		}
-		AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:to frameCapacity:(AVAudioFrameCount)(heard.frameLength * ratio) + 64];
+		out.frameLength = 0;
 		__block BOOL given = NO;
 		[converter convertToBuffer:out error:nil withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount count, AVAudioConverterInputStatus *status) {
 			*status = given ? AVAudioConverterInputStatus_NoDataNow : AVAudioConverterInputStatus_HaveData;
@@ -95,8 +94,10 @@ static char *tapMicrophone(int fd) {
 		if (out.frameLength > 0) {
 			(void)write(fd, out.int16ChannelData[0], out.frameLength * sizeof(int16_t));
 		}
+		return noErr;
 	}];
-	tapped = true;
+	[engine attachNode:sink];
+	[engine connect:input to:sink format:from];
 	return NULL;
 }
 
@@ -117,6 +118,8 @@ static char *configure(bool record, bool play, double rate, int micFd, int chang
 		NSError *e = nil;
 		char *err = NULL;
 		if (record && play) {
+			// The unit that cancels the echo is the output's too, which must exist first.
+			(void)engine.outputNode;
 			if (![engine.inputNode setVoiceProcessingEnabled:YES error:&e]) {
 				err = describe("echo cancellation", e);
 				stopEngine();
@@ -129,8 +132,13 @@ static char *configure(bool record, bool play, double rate, int micFd, int chang
 			player = [[AVAudioPlayerNode alloc] init];
 			[engine attachNode:player];
 			[engine connect:player to:engine.mainMixerNode format:wire];
+			if (record) {
+				// Echo cancellation runs both directions in one unit, at its own
+				// format, which the engine does not pick by itself.
+				[engine connect:engine.mainMixerNode to:engine.outputNode format:[[AVAudioFormat alloc] initStandardFormatWithSampleRate:[engine.inputNode outputFormatForBus:0].sampleRate channels:1]];
+			}
 		}
-		if (record && (err = tapMicrophone(micFd)) != NULL) {
+		if (record && (err = openMicrophone(micFd)) != NULL) {
 			stopEngine();
 			return err;
 		}
