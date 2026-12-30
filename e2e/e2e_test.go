@@ -58,6 +58,8 @@ var (
 	// it exists, has the user decline them.
 	approvalLog string
 	declineFile string
+	// playedFile collects what sessions play on the laptop.
+	playedFile string
 )
 
 func TestMain(m *testing.M) {
@@ -108,6 +110,7 @@ func setup(m *testing.M) (int, error) {
 	revealLog = filepath.Join(work, "revealed.log")
 	approvalLog = filepath.Join(work, "approvals.log")
 	declineFile = filepath.Join(work, "decline")
+	playedFile = filepath.Join(work, "played.pcm")
 	for _, d := range []string{binDir, sshDir, laptopHome, filepath.Join(laptopHome, "Downloads")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return 0, err
@@ -119,7 +122,7 @@ func setup(m *testing.M) (int, error) {
 	if out, err := build.CombinedOutput(); err != nil {
 		return 0, fmt.Errorf("build: %v: %s", err, out)
 	}
-	for _, agent := range []string{"fakeclaude", "fakecodex", "realclaude", "isolatedclaude"} {
+	for _, agent := range []string{"fakeclaude", "fakecodex", "realclaude", "realcodex", "isolatedclaude"} {
 		if err := os.Symlink("remote-agents", filepath.Join(binDir, "r"+agent)); err != nil {
 			return 0, err
 		}
@@ -172,6 +175,11 @@ exec %q "$@"`, blockFile, host, realSSH)); err != nil {
 	if err := writeExec(approver, fmt.Sprintf(`printf '%%s\n' "$1" >> %q; [ ! -e %q ]`, approvalLog, declineFile)); err != nil {
 		return 0, err
 	}
+	audioHelper := filepath.Join(work, "audio-helper")
+	if err := writeExec(audioHelper, fmt.Sprintf(`exec /usr/bin/python3 %q %q`, filepath.Join(root, "testdata", "fake-audio-helper.py"), playedFile)); err != nil {
+		return 0, err
+	}
+	sessionEnv = []string{"RA_E2E_APPROVER=" + approver, "RA_E2E_AUDIO=" + audioHelper}
 	fakeCmux := filepath.Join(work, "cmux")
 	if err := writeExec(fakeCmux, fmt.Sprintf(`echo "$* surface=$CMUX_SURFACE_ID pid=$CMUX_CLAUDE_PID custom=$CMUX_CUSTOM_CLAUDE_PATH codexpid=$CMUX_CODEX_PID launch=$CMUX_AGENT_LAUNCH_KIND stdin=$(cat)" >> %q; printf '{"ok":true}'`, hookLog)); err != nil {
 		return 0, err
@@ -212,6 +220,12 @@ args = ["--yolo"]
 command = "claude"
 kind = "claude"
 
+[agents.realcodex]
+command = "codex"
+kind = "codex"
+# Its update prompt would take a test's Enter as a yes.
+args = ["--config=check_for_update_on_startup=false"]
+
 [agents.isolatedclaude]
 command = "%s/%s/claude-isolated"
 kind = "claude"
@@ -226,7 +240,7 @@ kind = "claude"
 	}
 	defer logFile.Close()
 	daemon := exec.Command(filepath.Join(binDir, "remote-agents"), "link")
-	daemon.Env = append(testEnv(), "RA_E2E_APPROVER="+approver)
+	daemon.Env = testEnv()
 	daemon.Stdout, daemon.Stderr = logFile, logFile
 	if err := daemon.Start(); err != nil {
 		return 0, err
@@ -272,8 +286,11 @@ func testEnv() []string {
 		"LANG=en_US.UTF-8",
 		"REMOTE_AGENTS_CONFIG=" + configPath,
 	}
-	return env
+	return append(env, sessionEnv...)
 }
+
+// sessionEnv has sessions ask the fake approver and use the fake audio helper.
+var sessionEnv []string
 
 func waitFile(path, needle string, timeout time.Duration, exited <-chan struct{}) error {
 	deadline := time.Now().Add(timeout)
@@ -508,12 +525,13 @@ func (tm *term) wait(timeout time.Duration) int {
 	return 0
 }
 
-// sshChild returns the pid of the wrapper's current ssh process.
+// sshChild returns the pid of the wrapper's current ssh process that shows
+// the session; another carries its sound.
 func (tm *term) sshChild() int {
 	tm.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		out, err := exec.Command("pgrep", "-P", strconv.Itoa(tm.cmd.Process.Pid), "ssh").Output()
+		out, err := exec.Command("pgrep", "-P", strconv.Itoa(tm.cmd.Process.Pid), "-f", `remote-agents-box" attach `).Output()
 		if err == nil {
 			pid, err := strconv.Atoi(strings.Fields(string(out))[0])
 			if err == nil {

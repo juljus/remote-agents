@@ -72,6 +72,12 @@ while true; do
     exit) resume_hint; exit "$arg1" ;;
     exitin) (sleep "$arg1"; kill -USR1 $$) & trap 'resume_hint; exit '"$arg2" USR1 ;;
     hook) hook "$arg1" "${arg2:-$arg1}"; echo "hook exit=$?" ;;
+    # listen <s> records from the session's microphone and says how much of it was sound; speak <s> plays a tone.
+    listen) timeout "$arg1" parec --raw --format=s16le --rate=24000 --channels=1 --latency-msec=20 | python3 -c 'import array, sys
+a = array.array("h", sys.stdin.buffer.read())
+print("heard ms=%d" % (sum(abs(v) > 4000 for v in a) // 24))' ;;
+    speak) python3 -c 'import array, sys
+sys.stdout.buffer.write(array.array("h", [9000] * 24000 * int(sys.argv[1])).tobytes())' "$arg1" | pacat --raw --format=s16le --rate=24000 --channels=1; echo "spoke exit=$?" ;;
     paste) xclip -selection clipboard -t TARGETS -o; echo "targets exit=$?" ;;
     # edit <file> <content> saves a file as an agent would, through a rename.
     edit) printf '%s' "$arg2" > "$arg1.tmp" && mv "$arg1.tmp" "$arg1"; echo "edit exit=$?" ;;
