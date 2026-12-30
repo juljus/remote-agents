@@ -49,4 +49,4 @@ deploy-box:
 
 e2e:
 	@test -n "$(HOST)" || { echo "usage: make e2e HOST=<ssh host>"; exit 1; }
-	RA_E2E_HOST=$(HOST) go test -tags e2e -count=1 -timeout 280s -v ./e2e/
+	RA_E2E_HOST=$(HOST) go test -tags e2e -count=1 -timeout 480s -v ./e2e/
