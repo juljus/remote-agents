@@ -418,6 +418,7 @@ func runSession(e env, s spec.Spec, hint string, hooks *hookexec.Executor, stand
 		Voice:        &session.VoiceOptions{Helper: func() *exec.Cmd { return exec.Command(audio[0], audio[1:]...) }, Approver: approver()},
 	}
 	if hooks != nil {
+		hooks.Logf = func(format string, args ...any) { logger.Printf(s.Session+": "+format, args...) }
 		run := func(ctx context.Context, req linkproto.HookRequest) (linkproto.HookResult, error) {
 			// Before the hook: cmux looks for the transcript while it handles one.
 			if standIns != nil {

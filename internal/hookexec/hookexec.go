@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
+	"time"
 
 	"remote-agents/internal/linkproto"
 )
@@ -39,7 +41,14 @@ type Executor struct {
 	// Allowed are the hooks cmux injected. The cmux CLI can also drive
 	// terminals, so the box may reach nothing else.
 	Allowed []Hook
+	// Logf notes the quiet hooks that may never have reached cmux, whose
+	// failures the agent is not told of.
+	Logf func(format string, args ...any)
 }
+
+// slowHook is well over what cmux takes to queue a hook. At 2 s its CLI gives
+// up and still answers "{}" with exit code 0, so only the time tells.
+const slowHook = time.Second
 
 func (e Executor) Run(ctx context.Context, req linkproto.HookRequest) (linkproto.HookResult, error) {
 	i := slices.IndexFunc(e.Allowed, func(h Hook) bool { return slices.Equal(h.Argv, req.Argv) })
@@ -47,11 +56,24 @@ func (e Executor) Run(ctx context.Context, req linkproto.HookRequest) (linkproto
 		return linkproto.HookResult{}, fmt.Errorf("refusing cmux %q: not a hook cmux injected", req.Argv)
 	}
 	hook := e.Allowed[i]
+	start := time.Now()
 	res, err := e.run(ctx, hook, req)
-	if hook.Quiet && (err != nil || res.ExitCode != 0) {
-		return linkproto.HookResult{Stdout: quietAnswer}, nil
+	if !hook.Quiet {
+		return res, err
 	}
-	return res, err
+	name, took := strings.Join(req.Argv, " "), time.Since(start).Round(time.Millisecond)
+	switch {
+	case err != nil:
+		e.Logf("cmux %s failed after %v: %v", name, took, err)
+	case res.ExitCode != 0:
+		e.Logf("cmux %s failed after %v: exit %d: %s", name, took, res.ExitCode, bytes.TrimSpace(res.Stderr))
+	case took >= slowHook:
+		e.Logf("cmux %s took %v, so cmux may have missed it", name, took)
+		return res, nil
+	default:
+		return res, nil
+	}
+	return linkproto.HookResult{Stdout: quietAnswer}, nil
 }
 
 func (e Executor) run(ctx context.Context, hook Hook, req linkproto.HookRequest) (linkproto.HookResult, error) {
