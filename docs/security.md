@@ -83,8 +83,7 @@ session opens it only
   session's prompts pause for 2 minutes.
 
 While you hold space, whatever records in that session's name hears you: box sessions are not
-kept from each other. While the microphone is open, macOS shows its orange dot, and a microphone
-takes the place of the cloud in the terminal's corner. Playing sound asks for nothing: the box can
+kept from each other. While the microphone is open, macOS shows its orange dot. Playing sound asks for nothing: the box can
 play through your speakers while a session is attached.
 
 ## URLs

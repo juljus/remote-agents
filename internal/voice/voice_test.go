@@ -72,7 +72,6 @@ type rig struct {
 	box       *sound.Writer
 	heard     chan []byte
 	holds     chan bool
-	recording chan bool
 	notices   chan string
 	asked     chan struct{}
 	answer    chan error
@@ -81,7 +80,7 @@ type rig struct {
 }
 
 func newRig(t *testing.T, helper string) *rig {
-	r := &rig{t: t, heard: make(chan []byte, 10000), holds: make(chan bool, 100), recording: make(chan bool, 100), notices: make(chan string, 100),
+	r := &rig{t: t, heard: make(chan []byte, 10000), holds: make(chan bool, 100), notices: make(chan string, 100),
 		asked: make(chan struct{}, 100), answer: make(chan error), drop: make(chan struct{}), connected: make(chan struct{}, 10)}
 	r.v = &Voice{
 		Connect: func(ctx context.Context, stdin io.Reader, stdout io.Writer) reconnect.Result {
@@ -124,9 +123,8 @@ func newRig(t *testing.T, helper string) *rig {
 				return ctx.Err()
 			}
 		}),
-		Recording: func(on bool) { r.recording <- on },
-		Notify:    func(s string) { r.notices <- s },
-		Logf:      t.Logf,
+		Notify: func(s string) { r.notices <- s },
+		Logf:   t.Logf,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -194,12 +192,12 @@ func TestVoiceDictation(t *testing.T) {
 	if got := await(t, "the microphone", r.heard); string(got) != "tone" {
 		t.Fatalf("heard %q", got)
 	}
-	if !await(t, "the recording mark", r.recording) {
-		t.Fatal("the mark said not recording")
+	if !await(t, "the hold", r.holds) {
+		t.Fatal("the hold began with a release")
 	}
 	close(release)
-	if await(t, "the mark to go", r.recording) {
-		t.Fatal("the mark came twice")
+	if await(t, "the release", r.holds) {
+		t.Fatal("held twice")
 	}
 	r.silent("space was let go")
 	if len(r.asked) > 0 {
@@ -298,11 +296,8 @@ func TestVoiceADroppedLinkClosesTheMicrophoneAndConnectsAgain(t *testing.T) {
 	await(t, "the prompt", r.asked)
 	r.answer <- nil
 	await(t, "the microphone", r.heard)
-	await(t, "the mark", r.recording)
 	r.drop <- struct{}{}
-	if await(t, "the mark to go", r.recording) {
-		t.Fatal("still recording without a link")
-	}
+	r.silent("the link dropped")
 	await(t, "another connection", r.connected)
 	r.demand(sound.State{Record: true})
 	await(t, "a prompt of the new connection", r.asked)
@@ -318,42 +313,15 @@ func TestReadBoxRefusesWhatTheBoxMayNotSend(t *testing.T) {
 	}
 }
 
-func TestAMicrophoneThatWakesUpIsNotHearingYet(t *testing.T) {
-	silence := make([]byte, sound.ChunkBytes)
-	var w waking
-	for range 10 {
-		if w.hears(silence) {
-			t.Fatal("silence counts as hearing")
-		}
-	}
-	if !w.hears([]byte{0, 0, 1, 0}) {
-		t.Fatal("sound does not count as hearing")
-	}
-	w = waking{}
-	n := 0
-	for !w.hears(silence) {
-		n++
-	}
-	if n != 24 {
-		t.Fatalf("a muted microphone is marked after %d chunks", n+1)
-	}
-}
-
-func TestVoiceMarksTheRecordingOnlyOnceItHears(t *testing.T) {
+func TestVoiceHoldingSpaceAloneOpensNoMicrophone(t *testing.T) {
 	r := newRig(t, "works")
 	release := make(chan struct{})
+	defer close(release)
 	go r.holdSpace(release)
-	time.Sleep(200 * time.Millisecond)
-	if len(r.recording) > 0 || len(r.heard) > 0 {
-		t.Fatal("holding space alone opened the microphone")
+	time.Sleep(300 * time.Millisecond)
+	if len(r.heard) > 0 {
+		t.Fatal("the box heard the microphone without recording")
 	}
 	r.demand(sound.State{Record: true})
 	await(t, "the microphone", r.heard)
-	if !await(t, "the recording mark", r.recording) {
-		t.Fatal("the mark said not recording")
-	}
-	close(release)
-	if await(t, "the mark to go", r.recording) {
-		t.Fatal("the mark came twice")
-	}
 }

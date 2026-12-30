@@ -154,7 +154,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 		return 0, fmt.Errorf("writing to the terminal: %w", err)
 	}
 	if opts.Voice != nil {
-		stopVoice := startVoice(ctx, opts, keys, screen, stdout.notify)
+		stopVoice := startVoice(ctx, opts, keys, stdout.notify)
 		defer stopVoice()
 	}
 	attached := &current{outer: opts.Stdin, logf: opts.Logf}
@@ -249,7 +249,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 
 // startVoice serves the session's voice features until the returned function
 // ends them, and with them any recording.
-func startVoice(ctx context.Context, opts Options, keys *input, screen *corner.Writer, notify func(string)) func() {
+func startVoice(ctx context.Context, opts Options, keys *input, notify func(string)) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	v := &voice.Voice{
 		Connect: func(ctx context.Context, stdin io.Reader, stdout io.Writer) reconnect.Result {
@@ -258,17 +258,8 @@ func startVoice(ctx context.Context, opts Options, keys *input, screen *corner.W
 		Helper:   opts.Voice.Helper,
 		Approver: opts.Voice.Approver,
 		Reason:   "let a voice call in " + opts.Spec.Session + " on " + opts.Box.Host + " use your microphone",
-		Recording: func(on bool) {
-			mark := corner.Mark
-			if on {
-				mark = corner.RecordingMark
-			}
-			if err := screen.SetMark(mark); err != nil {
-				opts.Logf("%s: drawing the mark: %v", opts.Spec.Session, err)
-			}
-		},
-		Notify: notify,
-		Logf:   func(format string, args ...any) { opts.Logf(opts.Spec.Session+": "+format, args...) },
+		Notify:   notify,
+		Logf:     func(format string, args ...any) { opts.Logf(opts.Spec.Session+": "+format, args...) },
 	}
 	keys.onKeys(v.Saw)
 	done := make(chan struct{})

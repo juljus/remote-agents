@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"remote-agents/internal/corner"
 )
 
 var heardMS = regexp.MustCompile(`heard ms=(\d+)`)
@@ -28,17 +26,6 @@ func (tm *term) heardAfter(mark int) int {
 		tm.t.Fatal(err)
 	}
 	return ms
-}
-
-// inCorner is what the screen shows where the remote mark goes.
-func (tm *term) inCorner() string {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-	c := tm.screen.CellAt(termCols-2, termRows-1)
-	if c == nil {
-		return ""
-	}
-	return c.Content
 }
 
 func prompts(t *testing.T) int {
@@ -55,20 +42,15 @@ func TestVoiceHearsTheLaptopWhileSpaceIsHeld(t *testing.T) {
 	tm.drawnAfter(0)
 	asked, mark := prompts(t), len(tm.text())
 	tm.send("listen 6\r")
-	recorded := false
 	// Holding begins before the recording can ask for approval, and ends halfway through it.
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(60 * time.Millisecond) {
 		tm.send(" ")
-		recorded = recorded || tm.inCorner() == corner.RecordingMark
 	}
 	ms := tm.heardAfter(mark)
 	if ms < 1800 || ms > 3500 {
 		t.Errorf("the box heard %d ms of a 3 s hold", ms)
 	}
 	t.Logf("the box heard %d ms of a 3 s hold", ms)
-	if !recorded {
-		t.Error("no microphone in the corner while recording")
-	}
 	if n := prompts(t) - asked; n != 0 {
 		t.Errorf("dictation asked %d times", n)
 	}
