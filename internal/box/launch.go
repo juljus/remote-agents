@@ -201,7 +201,7 @@ func Launch(l boxlayout.Layout, s spec.Spec, stdio IO, base []string) int {
 		logf("no voice in this session: %v", err)
 	} else {
 		defer func() {
-			if err := stopSound(); err != nil {
+			if err := errors.Join(stopSound(), removeIfThere(l.Keyboard(s.Session))); err != nil {
 				logf("%v", err)
 			}
 		}()

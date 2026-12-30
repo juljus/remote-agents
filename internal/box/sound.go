@@ -41,6 +41,17 @@ const (
 // micBacklog is the most late microphone audio kept after a stall of the link.
 const micBacklog = 500 * time.Millisecond
 
+const (
+	// micTail is how long after its time sound may still be on its way to the
+	// program that records: the server's delay and the program's own.
+	micTail = 200 * time.Millisecond
+	// micPipe is the pipe's size, 85 ms of audio.
+	micPipe = 4096
+	// holdSilence ends a hold whose laptop sends nothing; its ssh gives a
+	// dead link up sooner.
+	holdSilence = 8 * time.Second
+)
+
 // Each session has a sound server of its own, whose default devices are the
 // session's: some programs, Codex's voice among them, pass on no choice of
 // device but only the server. The speaker discards what is played but for its
@@ -206,7 +217,7 @@ func readDemand(l boxlayout.Layout, session string) (sound.State, error) {
 // ends. It tells the laptop when programs start and stop recording and
 // playing, passes on what they play, and plays the laptop's microphone to
 // them. While no laptop is there, they record silence.
-func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader, out io.Writer) error {
+func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader, out io.Writer, logf func(string, ...any)) error {
 	if err := spec.ValidSessionName(session); err != nil {
 		return err
 	}
@@ -221,8 +232,10 @@ func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader
 	}()
 	w := sound.NewWriter(out)
 	heard := sound.NewQueue(micBacklog)
+	// talking: the user still holds the key, as far as has arrived.
+	var talking atomic.Bool
 	wg.Go(func() {
-		if err := playMicrophone(ctx, l, session, heard); err != nil {
+		if err := playMicrophone(ctx, l, session, heard, &talking, w, logf); err != nil {
 			cancel(err)
 		}
 	})
@@ -234,20 +247,39 @@ func Sound(ctx context.Context, l boxlayout.Layout, session string, in io.Reader
 	// The read of in may outlast this function; the process ends then.
 	go func() {
 		r := bufio.NewReader(in)
+		holding := false
+		silent := time.AfterFunc(time.Hour, func() { cancel(errors.New("the laptop went silent while holding a key")) })
+		defer silent.Stop()
 		for {
 			f, err := sound.Read(r)
 			if errors.Is(err, io.EOF) {
 				cancel(errLaptopGone)
 				return
 			}
-			if err == nil && f.Kind != sound.Audio {
-				err = fmt.Errorf("unexpected sound frame %q from the laptop", f.Kind)
+			if err == nil {
+				switch f.Kind {
+				case sound.Audio:
+				case sound.Hold:
+					holding, err = f.Held()
+					talking.Store(holding)
+				default:
+					err = fmt.Errorf("unexpected sound frame %q from the laptop", f.Kind)
+				}
 			}
 			if err != nil {
 				cancel(fmt.Errorf("reading from the laptop: %w", err))
 				return
 			}
-			heard.Put(f.Payload)
+			if holding {
+				silent.Reset(holdSilence)
+			} else {
+				silent.Reset(time.Hour)
+			}
+			if f.Kind == sound.Audio && !holding {
+				heard.PutLive(f.Payload)
+			} else {
+				heard.Put(f)
+			}
 		}
 	}()
 
@@ -321,17 +353,68 @@ func latencyArg(d time.Duration) string { return fmt.Sprintf("--latency-msec=%d"
 
 var pcmArgs = []string{"--raw", "--format=s16le", "--channels=1", fmt.Sprintf("--rate=%d", sound.Rate)}
 
-// playMicrophone plays what the laptop's microphone hears to the session's.
-func playMicrophone(ctx context.Context, l boxlayout.Layout, session string, heard *sound.Queue) error {
+// playMicrophone plays what the laptop's microphone hears to the session's,
+// and holds the space bar from where the user pressed it in that sound to where they let go.
+func playMicrophone(ctx context.Context, l boxlayout.Layout, session string, heard *sound.Queue, talking *atomic.Bool, laptop *sound.Writer, logf func(string, ...any)) error {
 	cmd := soundCommand(ctx, l, session, "pacat", append([]string{"--playback", "--device=" + micInput, latencyArg(micLatency)}, pcmArgs...)...)
-	stdin, err := cmd.StdinPipe()
+	stdinR, stdin, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting the microphone: %w", err)
+	if err := setPipeSize(stdin, micPipe); err != nil {
+		return errors.Join(fmt.Errorf("sizing the microphone's pipe: %w", err), stdinR.Close(), stdin.Close())
 	}
-	werr := heard.Drain(func(p []byte) error { _, err := stdin.Write(p); return err })
+	cmd.Stdin = stdinR
+	err = errors.Join(cmd.Start(), stdinR.Close())
+	if err != nil {
+		return errors.Join(fmt.Errorf("starting the microphone: %w", err), stdin.Close())
+	}
+	var letGo func() error
+	release := func() {
+		if letGo == nil {
+			return
+		}
+		if err := letGo(); err != nil {
+			logf("letting go of the key: %v", err)
+		}
+		letGo = nil
+	}
+	defer release()
+	pace := pacer{write: func(p []byte) error { _, err := stdin.Write(p); return err }, waiting: heard.Waiting, now: time.Now,
+		sleep: func(d time.Duration) {
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+			}
+		}}
+	pace.begin(callCushion)
+	dictating := false
+	werr := heard.Drain(func(f sound.Frame) error {
+		if f.Kind == sound.Audio {
+			return pace.play(f.Payload, func() bool { return ctx.Err() != nil || dictating && !talking.Load() })
+		}
+		held, err := f.Held()
+		if err != nil {
+			return err
+		}
+		dictating = held
+		if !held {
+			if err := pace.finish(); err != nil {
+				return err
+			}
+			pace.sleep(micTail)
+			release()
+			pace.begin(callCushion)
+			return nil
+		}
+		pace.begin(dictationCushion)
+		if letGo, err = holdKey(l, session); err != nil {
+			// The laptop goes on sending the key's repeats itself.
+			logf("not holding the key for the session: %v", err)
+			return nil
+		}
+		return laptop.Write(sound.HoldFrame(true))
+	})
 	err = errors.Join(werr, stdin.Close(), cmd.Wait())
 	if ctx.Err() != nil || err == nil {
 		return nil

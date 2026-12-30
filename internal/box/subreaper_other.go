@@ -4,6 +4,7 @@ package box
 
 import (
 	"errors"
+	"os"
 	"syscall"
 )
 
@@ -11,3 +12,5 @@ import (
 func becomeSubreaper() error { return errors.New("child subreapers need Linux") }
 
 func helperProcAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
+
+func setPipeSize(*os.File, int) error { return errors.New("sizing pipes needs Linux") }

@@ -289,6 +289,13 @@ ones through its pulse plugin. The wrapper holds one more ssh, `remote-agents-bo
 programs record or play and carries the sound, as 24 kHz mono. On the laptop a child process,
 `remote-agents audio-helper`, records and plays; for a call it cancels the speakers' echo.
 
+Dictation rides out a link that stalls for a few seconds. The laptop sends all it recorded, and
+the box keeps the space bar pressed for the agent, through the terminal attached to the session,
+until the last word was heard. It plays with a cushion of a quarter of a second or more against
+jitter, and catches up when it falls behind: at normal speed while that is hardly noticeable, 1.5x
+at one second behind and at most 2x. In a call, sound more than half a second late is dropped. A
+link that is gone for longer than about 4 seconds reconnects, which ends the dictation.
+
 Sessions started before the box had this have no voice until they are resumed in a new one. A box
 without PulseAudio runs its sessions without voice, and `make deploy-box` prints what to install.
 Problems are in `sessions.log` on the laptop, and on the box in `reaper.log` and in the running

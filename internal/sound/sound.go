@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 )
@@ -34,6 +35,10 @@ const (
 	Demand Kind = 'd'
 	// Configure tells the helper what to run.
 	Configure Kind = 'c'
+	// Hold is whether the user holds the space bar to dictate: from the
+	// laptop, in order with the audio, and back once the box keeps the key
+	// pressed for the session by itself.
+	Hold Kind = 'h'
 	// Problem is text from the helper: why it cannot do what it was told.
 	Problem Kind = 'e'
 )
@@ -47,6 +52,22 @@ type Frame struct {
 // State is the payload of Demand and Configure.
 type State struct {
 	Record, Play bool
+}
+
+// HoldFrame says whether the key is held.
+func HoldFrame(held bool) Frame {
+	if held {
+		return Frame{Kind: Hold, Payload: []byte{1}}
+	}
+	return Frame{Kind: Hold, Payload: []byte{0}}
+}
+
+// Held reads the payload of a Hold frame.
+func (f Frame) Held() (bool, error) {
+	if len(f.Payload) != 1 || f.Payload[0] > 1 {
+		return false, fmt.Errorf("invalid hold %x", f.Payload)
+	}
+	return f.Payload[0] == 1, nil
 }
 
 const (
@@ -140,34 +161,57 @@ func Chunks(r io.Reader, send func([]byte) error) error {
 	}
 }
 
-// Queue hands audio to a slower writer without holding up its source: past
-// limit it drops the oldest, so a stall costs sound rather than adding delay.
+// Queue hands frames to a slower writer without holding up their source.
+// Live audio past limit is dropped, the oldest first, so a stall costs a call
+// sound rather than adding delay; everything else is kept.
 type Queue struct {
 	mu     sync.Mutex
-	chunks [][]byte
-	bytes  int
+	frames []queued
+	// live and audio are the bytes of live and of all audio queued.
+	live   int
+	audio  int
 	limit  int
 	closed bool
 	ready  chan struct{}
 }
 
-// NewQueue holds at most limit of audio.
+type queued struct {
+	Frame
+	live bool
+}
+
+// NewQueue holds at most limit of live audio.
 func NewQueue(limit time.Duration) *Queue {
 	return &Queue{limit: int(limit * BytesPerSec / time.Second), ready: make(chan struct{}, 1)}
 }
 
-// Put adds p, which the queue keeps.
-func (q *Queue) Put(p []byte) {
+// PutLive adds audio that is worth nothing late.
+func (q *Queue) PutLive(p []byte) { q.put(queued{Frame{Kind: Audio, Payload: p}, true}) }
+
+// Put adds a frame that is never dropped. The queue keeps its payload.
+func (q *Queue) Put(f Frame) { q.put(queued{f, false}) }
+
+func (q *Queue) put(f queued) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	q.chunks = append(q.chunks, p)
-	q.bytes += len(p)
-	for q.bytes > q.limit && len(q.chunks) > 1 {
-		q.bytes -= len(q.chunks[0])
-		q.chunks = q.chunks[1:]
+	q.frames = append(q.frames, f)
+	if f.Kind == Audio {
+		q.audio += len(f.Payload)
+	}
+	if f.live {
+		q.live += len(f.Payload)
+	}
+	for q.live > q.limit {
+		i := slices.IndexFunc(q.frames, func(f queued) bool { return f.live })
+		if i == len(q.frames)-1 {
+			break
+		}
+		q.live -= len(q.frames[i].Payload)
+		q.audio -= len(q.frames[i].Payload)
+		q.frames = slices.Delete(q.frames, i, i+1)
 	}
 	q.wake()
 }
@@ -179,6 +223,13 @@ func (q *Queue) wake() {
 	}
 }
 
+// Waiting is how much audio is queued.
+func (q *Queue) Waiting() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return time.Duration(q.audio) * time.Second / BytesPerSec
+}
+
 // Close ends Drain once it has written what is queued.
 func (q *Queue) Close() {
 	q.mu.Lock()
@@ -187,29 +238,34 @@ func (q *Queue) Close() {
 	q.wake()
 }
 
-func (q *Queue) next() (chunk []byte, closed bool) {
+func (q *Queue) next() (f Frame, ok, closed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.chunks) == 0 {
-		return nil, q.closed
+	if len(q.frames) == 0 {
+		return Frame{}, false, q.closed
 	}
-	chunk = q.chunks[0]
-	q.chunks = q.chunks[1:]
-	q.bytes -= len(chunk)
-	return chunk, false
+	first := q.frames[0]
+	q.frames = q.frames[1:]
+	if first.Kind == Audio {
+		q.audio -= len(first.Payload)
+	}
+	if first.live {
+		q.live -= len(first.Payload)
+	}
+	return first.Frame, true, false
 }
 
-// Drain passes the queued audio to write, one goroutine at a time, until Close or an error.
-func (q *Queue) Drain(write func([]byte) error) error {
+// Drain passes the queued frames to write, one goroutine at a time, until Close or an error.
+func (q *Queue) Drain(write func(Frame) error) error {
 	for {
-		chunk, closed := q.next()
+		f, ok, closed := q.next()
 		switch {
 		case closed:
 			return nil
-		case chunk == nil:
+		case !ok:
 			<-q.ready
 		default:
-			if err := write(chunk); err != nil {
+			if err := write(f); err != nil {
 				return err
 			}
 		}

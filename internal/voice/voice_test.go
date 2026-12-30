@@ -71,6 +71,7 @@ type rig struct {
 	v         *Voice
 	box       *sound.Writer
 	heard     chan []byte
+	holds     chan bool
 	recording chan bool
 	notices   chan string
 	asked     chan struct{}
@@ -80,7 +81,7 @@ type rig struct {
 }
 
 func newRig(t *testing.T, helper string) *rig {
-	r := &rig{t: t, heard: make(chan []byte, 10000), recording: make(chan bool, 100), notices: make(chan string, 100),
+	r := &rig{t: t, heard: make(chan []byte, 10000), holds: make(chan bool, 100), recording: make(chan bool, 100), notices: make(chan string, 100),
 		asked: make(chan struct{}, 100), answer: make(chan error), drop: make(chan struct{}), connected: make(chan struct{}, 10)}
 	r.v = &Voice{
 		Connect: func(ctx context.Context, stdin io.Reader, stdout io.Writer) reconnect.Result {
@@ -91,6 +92,14 @@ func newRig(t *testing.T, helper string) *rig {
 					f, err := sound.Read(stdin)
 					if err != nil {
 						return
+					}
+					if f.Kind == sound.Hold {
+						held, err := f.Held()
+						if err != nil {
+							t.Error(err)
+						}
+						r.holds <- held
+						continue
 					}
 					r.heard <- f.Payload
 				}
@@ -198,6 +207,44 @@ func TestVoiceDictation(t *testing.T) {
 	}
 }
 
+func TestVoiceTellsTheBoxOfTheHoldAndThenKeepsItsRepeats(t *testing.T) {
+	r := newRig(t, "works")
+	press := func() bool { time.Sleep(30 * time.Millisecond); return r.v.Saw([]byte(" ")) }
+	for range 5 {
+		if press() {
+			t.Fatal("kept a space before anything recorded")
+		}
+	}
+	r.demand(sound.State{Record: true})
+	for len(r.holds) == 0 {
+		if press() {
+			t.Fatal("kept a space before the box held the key")
+		}
+	}
+	if !<-r.holds {
+		t.Fatal("the hold began with a release")
+	}
+	if err := r.box.Write(sound.HoldFrame(true)); err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for end := time.Now().Add(3 * time.Second); !kept && time.Now().Before(end); {
+		kept = press()
+	}
+	if !kept {
+		t.Fatal("the repeats still go to the box")
+	}
+	if r.v.Saw([]byte("x")) {
+		t.Fatal("kept another key")
+	}
+	if await(t, "the release", r.holds) {
+		t.Fatal("held twice")
+	}
+	if r.v.Saw([]byte(" ")) {
+		t.Fatal("kept a space typed after the hold")
+	}
+}
+
 func TestVoiceCallAsksThenHearsAndPlays(t *testing.T) {
 	r := newRig(t, "works")
 	r.demand(sound.State{Record: true, Play: true})
@@ -266,7 +313,7 @@ func TestReadBoxRefusesWhatTheBoxMayNotSend(t *testing.T) {
 	if err := sound.NewWriter(&buf).Write(sound.State{Record: true}.Frame(sound.Configure)); err != nil {
 		t.Fatal(err)
 	}
-	if err := readBox(context.Background(), &buf, nil, &helper{}); err == nil || errors.Is(err, io.EOF) {
+	if err := readBox(context.Background(), &buf, nil, nil, &helper{}); err == nil || errors.Is(err, io.EOF) {
 		t.Fatalf("err = %v", err)
 	}
 }

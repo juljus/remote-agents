@@ -103,3 +103,14 @@ func (r *rules) decide(now time.Time, h *hold) verdict {
 	}
 	return v
 }
+
+// way is where the microphone's sound goes under verdict v.
+func (r *rules) way(v verdict) way {
+	switch {
+	case !v.run.Record:
+		return shut
+	case r.call == allowed:
+		return toCall
+	}
+	return toDictation
+}

@@ -72,10 +72,23 @@ while true; do
     exit) resume_hint; exit "$arg1" ;;
     exitin) (sleep "$arg1"; kill -USR1 $$) & trap 'resume_hint; exit '"$arg2" USR1 ;;
     hook) hook "$arg1" "${arg2:-$arg1}"; echo "hook exit=$?" ;;
-    # listen <s> records from the session's microphone and says how much of it was sound; speak <s> plays a tone.
+    # listen <s> records from the session's microphone and says how much of it was sound, how many silences of 5 ms or
+# more broke it up, and how many of the steps it counted were missing; speak <s> plays a tone.
     listen) timeout "$arg1" parec --raw --format=s16le --rate=24000 --channels=1 --latency-msec=20 | python3 -c 'import array, sys
 a = array.array("h", sys.stdin.buffer.read())
-print("heard ms=%d" % (sum(abs(v) > 4000 for v in a) // 24))' ;;
+loud = [any(abs(v) > 2500 for v in a[i:i+120]) for i in range(0, len(a), 120)]
+breaks = max(0, sum(b and not c for c, b in zip([False] + loud, loud)) - 1)
+# Steps are flat stretches 500 apart, from 3000 on, that count to 40 over and over.
+steps, last, run = [], None, 0
+for i in range(0, len(a) - 120, 120):
+    lo, hi = min(a[i:i+120]), max(a[i:i+120])
+    n = round((lo - 3000) / 500) if hi - lo < 60 and lo > 2800 else None
+    run = run + 1 if n == last else 1
+    last = n
+    if n is not None and run == 2 and (not steps or steps[-1] != n):
+        steps.append(n)
+missed = sum((y - x - 1) % 40 for x, y in zip(steps, steps[1:]))
+print("heard ms=%d breaks=%d steps=%d missed=%d" % (sum(abs(v) > 2500 for v in a) // 24, breaks, len(steps), missed))' ;;
     speak) python3 -c 'import array, sys
 sys.stdout.buffer.write(array.array("h", [9000] * 24000 * int(sys.argv[1])).tobytes())' "$arg1" | pacat --raw --format=s16le --rate=24000 --channels=1; echo "spoke exit=$?" ;;
     paste) xclip -selection clipboard -t TARGETS -o; echo "targets exit=$?" ;;

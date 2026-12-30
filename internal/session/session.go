@@ -21,6 +21,7 @@ import (
 
 	"remote-agents/internal/control"
 	"remote-agents/internal/corner"
+	"remote-agents/internal/innerterm"
 	"remote-agents/internal/laptopfiles"
 	"remote-agents/internal/linkproto"
 	"remote-agents/internal/paste"
@@ -339,7 +340,7 @@ func (o *observer) Triggered(string) {}
 // session draws, keystrokes are dropped and Ctrl+C detaches, as between
 // attempts; then they reach it through the paste filter.
 func runAttempt(ctx context.Context, opts Options, keys *input, attached *current, out *screenOut, token string) reconnect.Result {
-	t, err := openInner(opts.Stdin, out, opts.Logf)
+	t, err := innerterm.Open(opts.Stdin, out, opts.Logf)
 	if err != nil {
 		return reconnect.Result{Err: err}
 	}
@@ -352,7 +353,7 @@ func runAttempt(ctx context.Context, opts Options, keys *input, attached *curren
 	drawn := &firstWrite{w: out, first: func() {
 		keys.forward(&paste.Filter{W: t, Rewrite: pasteRewriter(pasteCtx, opts, out)})
 	}}
-	res := sshrun.Run(ctx, sshrun.SessionArgv(opts.SSH, opts.Box, token), sshrun.Stdio{Stdin: t.slave, Stdout: drawn, Terminal: true}, 2*time.Second)
+	res := sshrun.Run(ctx, sshrun.SessionArgv(opts.SSH, opts.Box, token), sshrun.Stdio{Stdin: t.Slave, Stdout: drawn, Terminal: true}, 2*time.Second)
 	attached.set(nil)
 	// An upload or a keystroke write in flight holds the input; both end here.
 	cancelPaste()
@@ -389,11 +390,12 @@ type input struct {
 	active atomic.Bool
 	// filter is the running attempt's; nil between attempts.
 	filter *paste.Filter
-	// saw, when set, sees each read of the terminal that goes to the session.
-	saw func([]byte)
+	// saw, when set, sees each read of the terminal that goes to the session,
+	// and keeps from it those it returns true for.
+	saw func([]byte) bool
 }
 
-func (in *input) onKeys(saw func([]byte)) {
+func (in *input) onKeys(saw func([]byte) bool) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.saw = saw
@@ -474,8 +476,8 @@ func (in *input) poll(buf []byte) error {
 		}
 		return nil
 	}
-	if in.saw != nil {
-		in.saw(buf[:k])
+	if in.saw != nil && in.saw(buf[:k]) {
+		return nil
 	}
 	_, err = in.filter.Write(buf[:k])
 	in.deliver(err)

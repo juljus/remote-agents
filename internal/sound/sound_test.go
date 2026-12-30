@@ -74,17 +74,41 @@ func TestPumpNeverSplitsASample(t *testing.T) {
 	}
 }
 
-func TestQueueDropsTheOldestPastItsLimit(t *testing.T) {
+func TestQueueDropsTheOldestLiveAudioPastItsLimit(t *testing.T) {
 	q := NewQueue(20 * time.Millisecond)
 	for i := range 5 {
-		q.Put(bytes.Repeat([]byte{byte(i)}, ChunkBytes/2))
+		q.PutLive(bytes.Repeat([]byte{byte(i)}, ChunkBytes/2))
 	}
 	q.Close()
 	var got []byte
-	if err := q.Drain(func(p []byte) error { got = append(got, p[0]); return nil }); err != nil {
+	if err := q.Drain(func(f Frame) error { got = append(got, f.Payload[0]); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, []byte{3, 4}) {
 		t.Fatalf("kept %v", got)
+	}
+}
+
+func TestQueueKeepsDictationWholeAndInOrder(t *testing.T) {
+	q := NewQueue(20 * time.Millisecond)
+	q.PutLive(bytes.Repeat([]byte{9}, 2*ChunkBytes))
+	q.Put(HoldFrame(true))
+	for i := range 100 {
+		q.Put(Frame{Kind: Audio, Payload: bytes.Repeat([]byte{byte(i)}, ChunkBytes)})
+	}
+	q.Put(HoldFrame(false))
+	q.PutLive(bytes.Repeat([]byte{8}, ChunkBytes))
+	q.Close()
+	var got []Frame
+	if err := q.Drain(func(f Frame) error { got = append(got, f); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 103 || got[0].Kind != Hold || got[101].Kind != Hold || got[102].Payload[0] != 8 {
+		t.Fatalf("%d frames", len(got))
+	}
+	for i := range 100 {
+		if got[i+1].Payload[0] != byte(i) {
+			t.Fatalf("frame %d holds %d", i, got[i+1].Payload[0])
+		}
 	}
 }

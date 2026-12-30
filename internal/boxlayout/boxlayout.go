@@ -128,6 +128,12 @@ func (l Layout) SoundDir(session string) string {
 }
 func (l Layout) SoundSocket(session string) string { return filepath.Join(l.SoundDir(session), "sock") }
 
+// Keyboard is where the terminal attached to session takes keys held by the
+// box; named like SoundDir's.
+func (l Layout) Keyboard(session string) string {
+	return l.state(filepath.Join("keyboards", filepath.Base(l.SoundDir(session))))
+}
+
 // The reaper's files: hook reports and the launcher's status per shpool
 // session, records of reaped agent sessions, its log and its config.
 func (l Layout) ActivityDir() string { return l.state("activity") }

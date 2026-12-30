@@ -98,7 +98,7 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 		}
 		switch cmd {
 		case "attach":
-			return box.Attach(layout, s, stdio)
+			return attach(layout, s, stdio)
 		case "exec":
 			return 1, box.Exec(layout, s)
 		}
@@ -170,7 +170,7 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
-		return 0, box.Sound(ctx, layout, rest[0], os.Stdin, os.Stdout)
+		return 0, box.Sound(ctx, layout, rest[0], os.Stdin, os.Stdout, logTo("sound"))
 	case "paste-store":
 		if len(rest) != 0 {
 			return 1, errors.New("usage: remote-agents-box paste-store")
@@ -187,6 +187,23 @@ func runCommand(layout boxlayout.Layout, stdio box.IO, args []string) (int, erro
 		return listening(rest[0])
 	}
 	return 1, fmt.Errorf("unknown command %q", cmd)
+}
+
+// logTo notes a command's problems on stderr, which the laptop logs.
+func logTo(cmd string) func(string, ...any) {
+	return func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "remote-agents-box "+cmd+": "+format+"\r\n", args...)
+	}
+}
+
+func attach(l boxlayout.Layout, s spec.Spec, stdio box.IO) (code int, err error) {
+	stdin, closeKeyboard, err := box.OpenKeyboard(l, s.Session, os.Stdin, os.Stdout, logTo("attach"))
+	if err != nil {
+		return 1, err
+	}
+	defer func() { err = errors.Join(err, closeKeyboard()) }()
+	stdio.Stdin = stdin
+	return box.Attach(l, s, stdio)
 }
 
 func listening(arg string) (int, error) {

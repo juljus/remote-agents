@@ -25,11 +25,16 @@ def chunks():
 
 
 def hear():
+    due = time.monotonic()
     for chunk in chunks():
-        recording.wait()
+        if not recording.is_set():
+            recording.wait()
+            due = time.monotonic()
         out.write(b"a" + struct.pack(">H", len(chunk)) + chunk)
         out.flush()
-        time.sleep(0.02)
+        # As a microphone does, in real time however long the rest takes.
+        due += 0.02
+        time.sleep(max(0, due - time.monotonic()))
 
 
 threading.Thread(target=hear, daemon=True).start()

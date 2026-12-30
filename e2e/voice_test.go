@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -261,4 +263,147 @@ func heardBack(t *testing.T, before int) {
 		}
 	}
 	t.Error("the agent's voice never reached the laptop")
+}
+
+// stall freezes the session's connections to the box, as a network that
+// hiccups does: what either side sent meanwhile arrives late, not never.
+func (tm *term) stall(d time.Duration) {
+	tm.t.Helper()
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(tm.cmd.Process.Pid), "-f", "remote-agents-box\" (attach|sound) ").Output()
+	if err != nil {
+		tm.t.Fatalf("no ssh to freeze: %v", err)
+	}
+	var pids []int
+	for _, f := range strings.Fields(string(out)) {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			tm.t.Fatal(err)
+		}
+		pids = append(pids, pid)
+	}
+	if len(pids) != 2 {
+		tm.t.Fatalf("%d connections to freeze, want 2", len(pids))
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGSTOP, syscall.SIGCONT} {
+		for _, pid := range pids {
+			if err := syscall.Kill(pid, sig); err != nil {
+				tm.t.Fatal(err)
+			}
+		}
+		if sig == syscall.SIGSTOP {
+			time.Sleep(d)
+		}
+	}
+}
+
+func TestRealClaudeDictationSurvivesAStalledLink(t *testing.T) {
+	realVoice(t)
+	said := speech(t, "The red fox jumps over a wooden fence, then the brown bear sleeps under a tall tree, and the white horse drinks from the river.")
+	words := []string{"redfox", "woodenfence", "brownbear", "talltree", "whitehorse", "river"}
+	type stall struct{ after, lasts time.Duration }
+	cases := map[string]struct {
+		stalls []stall
+		hold   time.Duration
+		words  []string
+	}{
+		"1s": {[]stall{{4 * time.Second, time.Second}}, 11 * time.Second, words},
+		"2s": {[]stall{{4 * time.Second, 2 * time.Second}}, 11 * time.Second, words},
+		"hiccups": {[]stall{{2 * time.Second, 400 * time.Millisecond}, {time.Second, 500 * time.Millisecond}, {time.Second, 300 * time.Millisecond},
+			{time.Second, 600 * time.Millisecond}, {time.Second, 400 * time.Millisecond}}, 11 * time.Second, words},
+		// What was said before the key was let go still arrives, though the link was down then.
+		"let go meanwhile": {[]stall{{5500 * time.Millisecond, 2 * time.Second}}, 7 * time.Second, words[:3]},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tm := startRealClaude(t, said)
+			mark := len(tm.text())
+			stalled := make(chan struct{})
+			go func() {
+				defer close(stalled)
+				for _, s := range tc.stalls {
+					time.Sleep(s.after)
+					tm.stall(s.lasts)
+				}
+			}()
+			for end := time.Now().Add(tc.hold); time.Now().Before(end); time.Sleep(60 * time.Millisecond) {
+				tm.send(" ")
+			}
+			<-stalled
+			time.Sleep(6 * time.Second)
+			screen := tm.text()[mark:]
+			got := strings.ToLower(strings.Join(strings.Fields(screen), ""))
+			for _, w := range tc.words {
+				if !strings.Contains(got, w) {
+					t.Errorf("no %q in what Claude took down", w)
+				}
+			}
+			if n := strings.Count(got, "keepholding"); n > 1 {
+				t.Errorf("Claude started over %d times", n-1)
+			}
+			t.Logf("screen:\n%s", screen)
+			tm.quit()
+		})
+	}
+}
+
+// steps is a sound that counts: 60 ms on each of 40 levels, over and over.
+func steps(t *testing.T) string {
+	t.Helper()
+	var pcm []byte
+	for i := range 400 {
+		for range 24 * 60 {
+			pcm = binary.LittleEndian.AppendUint16(pcm, uint16(3000+500*(i%40)))
+		}
+	}
+	path := filepath.Join(t.TempDir(), "steps.pcm")
+	if err := os.WriteFile(path, pcm, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestDictationOverABadLinkLosesNothing(t *testing.T) {
+	// Each stall and the time to the next; they alternate irregularly.
+	cases := map[string]struct {
+		stall, spell []int
+		breaks       int
+	}{
+		"jitter": {[]int{40, 120, 70, 150, 90}, []int{60, 110, 80, 140}, 0},
+		"lag":    {[]int{300, 700, 450, 900}, []int{700, 500, 900}, 4},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tm := startEnv(t, []string{"RA_E2E_SPEECH=" + steps(t)}, "rfakeclaude")
+			tm.expect(`fake-claude session=`, 20*time.Second)
+			tm.send("listen 10\r")
+			done, stalled := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(stalled)
+				for i := 0; ; i++ {
+					select {
+					case <-done:
+						return
+					case <-time.After(time.Duration(tc.spell[i%len(tc.spell)]) * time.Millisecond):
+						tm.stall(time.Duration(tc.stall[i%len(tc.stall)]) * time.Millisecond)
+					}
+				}
+			}()
+			for end := time.Now().Add(7 * time.Second); time.Now().Before(end); time.Sleep(60 * time.Millisecond) {
+				tm.send(" ")
+			}
+			close(done)
+			<-stalled
+			m := tm.expect(`heard ms=(\d+) breaks=(\d+) steps=(\d+) missed=(\d+)`, 15*time.Second)
+			t.Log(m[0])
+			breaks, err := strconv.Atoi(m[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m[4] != "0" || breaks > tc.breaks {
+				t.Errorf("sound was lost or torn: %s", m[0])
+			}
+			tm.send("\rexit 0\r")
+			tm.wait(10 * time.Second)
+		})
+	}
 }

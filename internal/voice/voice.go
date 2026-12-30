@@ -2,6 +2,7 @@ package voice
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,20 +43,26 @@ type Voice struct {
 
 	mu   sync.Mutex
 	hold hold
-	wake chan struct{}
-	once sync.Once
+	// boxHolds: the box keeps the space bar pressed for the session, so the
+	// repeats, which a stalled link would hold up, need not go to it.
+	boxHolds bool
+	wake     chan struct{}
+	once     sync.Once
 }
 
 func (v *Voice) init() { v.once.Do(func() { v.wake = make(chan struct{}, 1) }) }
 
-// Saw takes each read of the user's keystrokes, as the terminal gave it.
-func (v *Voice) Saw(p []byte) {
+// Saw takes each read of the user's keystrokes, as the terminal gave it, and
+// reports whether it is only the held key's repeats, which the box has no use for.
+func (v *Voice) Saw(p []byte) bool {
 	v.init()
 	now := time.Now()
 	v.mu.Lock()
 	before := v.hold.held(now)
 	v.hold.saw(p, now)
-	changed := before != v.hold.held(now)
+	held := v.hold.held(now)
+	changed := before != held
+	spare := held && v.boxHolds && len(bytes.Trim(p, " ")) == 0
 	v.mu.Unlock()
 	if changed {
 		select {
@@ -63,7 +70,10 @@ func (v *Voice) Saw(p []byte) {
 		default:
 		}
 	}
+	return spare
 }
+
+func (v *Voice) setBoxHolds(holds bool) { v.mu.Lock(); defer v.mu.Unlock(); v.boxHolds = holds }
 
 // Run serves the session until ctx ends, connecting again whenever the link drops.
 func (v *Voice) Run(ctx context.Context) {
@@ -123,7 +133,7 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 	var sending sync.WaitGroup
 	sending.Go(func() {
 		// A failed write means the connection is over, which ended reports.
-		_ = uplink.Drain(func(p []byte) error { return box.Write(sound.Frame{Kind: sound.Audio, Payload: p}) })
+		_ = uplink.Drain(box.Write)
 	})
 	problems := make(chan error, 8)
 	report := func(err error) {
@@ -136,15 +146,21 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 	// open guards the way from the microphone to the box.
 	var open gate
 	h := &helper{command: v.Helper, problem: report, heard: func(p []byte) {
-		if open.isOpen() {
-			uplink.Put(p)
+		switch open.now() {
+		case toCall:
+			uplink.PutLive(p)
+		case toDictation:
+			// Late words are still words: the box plays them all before it lets go of the key.
+			uplink.Put(sound.Frame{Kind: sound.Audio, Payload: p})
 		}
 	}}
 	demands := make(chan sound.State)
+	holds := make(chan struct{})
 	readErr := make(chan error, 1)
-	go func() { readErr <- readBox(ctx, stdoutR, demands, h) }()
+	go func() { readErr <- readBox(ctx, stdoutR, demands, holds, h) }()
 	defer func() {
-		open.set(false)
+		open.set(shut)
+		v.setBoxHolds(false)
 		h.close()
 		v.Recording(false)
 		cancel()
@@ -162,7 +178,9 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 			stopAsking()
 		}
 	}()
-	recording := false
+	was := shut
+	// unanswered counts the holds the box has yet to say it took over.
+	unanswered := 0
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -185,11 +203,20 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 			<-answers
 		}
 		// The way closes before the helper stops, and opens before it starts.
-		open.set(d.run.Record)
-		if d.run.Record != recording {
-			recording = d.run.Record
-			v.Recording(recording)
+		way := r.way(d)
+		if way == toDictation && was != way {
+			uplink.Put(sound.HoldFrame(true))
+			unanswered++
 		}
+		open.set(way)
+		if was == toDictation && was != way {
+			v.setBoxHolds(false)
+			uplink.Put(sound.HoldFrame(false))
+		}
+		if (way == shut) != (was == shut) {
+			v.Recording(way != shut)
+		}
+		was = way
 		if err := h.set(d.run); err != nil {
 			report(err)
 		}
@@ -210,6 +237,9 @@ func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Resul
 			readErr = nil
 		case s := <-demands:
 			r.demanded(s, time.Now())
+		case <-holds:
+			unanswered--
+			v.setBoxHolds(was == toDictation && unanswered == 0)
 		case err := <-answers:
 			stopAsking()
 			stopAsking = nil
@@ -237,7 +267,7 @@ func (v *Voice) ask(ctx context.Context, answers chan<- error) context.CancelFun
 	return cancel
 }
 
-func readBox(ctx context.Context, r io.Reader, demands chan<- sound.State, h *helper) error {
+func readBox(ctx context.Context, r io.Reader, demands chan<- sound.State, holds chan<- struct{}, h *helper) error {
 	br := bufio.NewReader(r)
 	for {
 		f, err := sound.Read(br)
@@ -262,18 +292,36 @@ func readBox(ctx context.Context, r io.Reader, demands chan<- sound.State, h *he
 			case <-ctx.Done():
 				return nil
 			}
+		case sound.Hold:
+			if held, err := f.Held(); err != nil || !held {
+				return errors.Join(errors.New("the box let go of a key"), err)
+			}
+			select {
+			case holds <- struct{}{}:
+			case <-ctx.Done():
+				return nil
+			}
 		default:
 			return fmt.Errorf("unexpected frame %q", f.Kind)
 		}
 	}
 }
 
-// gate is a flag read from the helper's goroutine.
+// way is where the microphone's sound goes.
+type way int
+
+const (
+	shut way = iota
+	toDictation
+	toCall
+)
+
+// gate is the way as the helper's goroutine reads it.
 type gate struct {
-	mu   sync.Mutex
-	open bool
+	mu  sync.Mutex
+	way way
 }
 
-func (g *gate) set(open bool) { g.mu.Lock(); defer g.mu.Unlock(); g.open = open }
+func (g *gate) set(w way) { g.mu.Lock(); defer g.mu.Unlock(); g.way = w }
 
-func (g *gate) isOpen() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.open }
+func (g *gate) now() way { g.mu.Lock(); defer g.mu.Unlock(); return g.way }
