@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 
 // LinkHold serves the box-wide laptop socket for as long as this link
 // connection lives, relaying shim requests over stdin/stdout, and meanwhile
-// sends the sessions' changed copies of pasted files back to the laptop. A
+// sends the sessions' changed copies of pasted files back to the laptop, and
+// the hooks kept while there was no link. A
 // newer link takes the socket over; an older one never removes a newer one's
 // socket.
 func LinkHold(ctx context.Context, l boxlayout.Layout, stdin io.Reader, stdout io.Writer, heartbeatTimeout time.Duration, logf func(error)) (err error) {
@@ -31,15 +33,14 @@ func LinkHold(ctx context.Context, l boxlayout.Layout, stdin io.Reader, stdout i
 	}
 	defer func() { err = errors.Join(err, release(path, owned)) }()
 	watchCtx, stopWatching := context.WithCancel(ctx)
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		laptop := linkproto.Client{Socket: path, DialTimeout: 3 * time.Second}
-		watchSessionCopies(watchCtx, l, laptop, WriteBackPoll, WriteBackRetry, func(format string, args ...any) { logf(fmt.Errorf(format, args...)) })
-	}()
+	laptop := linkproto.Client{Socket: path, DialTimeout: 3 * time.Second}
+	logLine := func(format string, args ...any) { logf(fmt.Errorf(format, args...)) }
+	var watching sync.WaitGroup
+	watching.Go(func() { watchSessionCopies(watchCtx, l, laptop, WriteBackPoll, WriteBackRetry, logLine) })
+	watching.Go(func() { deliverKeptHooks(watchCtx, l, laptop, UndeliveredPoll, logLine) })
 	defer func() {
 		stopWatching()
-		<-watched
+		watching.Wait()
 	}()
 	return linkproto.Relay(ctx, ln, stdin, stdout, heartbeatTimeout, logf)
 }

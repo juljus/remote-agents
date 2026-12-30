@@ -137,6 +137,11 @@ func (l Layout) HookState(session string) string {
 func (l Layout) Status(session string) string {
 	return filepath.Join(l.ActivityDir(), session+".status.json")
 }
+
+// Undelivered keeps the session's last hook that the laptop has yet to get.
+func (l Layout) Undelivered(session string) string {
+	return filepath.Join(l.ActivityDir(), session+".undelivered.json")
+}
 func (l Layout) ReapedDir() string { return l.state("reaped") }
 func (l Layout) Reaped(agentSession string) string {
 	return filepath.Join(l.ReapedDir(), agentSession+".json")

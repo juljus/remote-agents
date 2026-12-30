@@ -54,7 +54,7 @@ func RunShim(ctx context.Context, l boxlayout.Layout, name string, args []string
 	case "xdg-open":
 		err = xdgOpen(ctx, args, laptop)
 	case "cmux":
-		return cmuxHook(ctx, args, stdio, laptop, getenv(SessionEnvVar))
+		return cmuxHook(ctx, l, args, stdio, laptop, getenv(SessionEnvVar))
 	case "laptop-save":
 		err = laptopSave(ctx, l, args, stdio, laptop, getenv(SessionEnvVar))
 	default:
@@ -197,9 +197,9 @@ func xdgOpen(ctx context.Context, args []string, laptop Laptop) error {
 
 // cmuxHook relays a cmux hook invocation to the laptop terminal that owns the
 // session. Hooks only report status to that terminal, so when it is gone (link
-// down, or no terminal attached) the event is dropped with a note instead of
-// failing the agent's hook.
-func cmuxHook(ctx context.Context, args []string, stdio IO, laptop Laptop, session string) int {
+// down, or no terminal attached) the agent's hook gets a note instead of a
+// failure; sendHook keeps what the user should still learn of.
+func cmuxHook(ctx context.Context, l boxlayout.Layout, args []string, stdio IO, laptop Laptop, session string) int {
 	if session == "" {
 		fmt.Fprintf(stdio.Stderr, "cmux (remote-agents): %s is not set\n", SessionEnvVar)
 		return 1
@@ -209,8 +209,8 @@ func cmuxHook(ctx context.Context, args []string, stdio IO, laptop Laptop, sessi
 		fmt.Fprintf(stdio.Stderr, "cmux (remote-agents): reading hook payload: %v\n", err)
 		return 1
 	}
-	res, err := laptop.Hook(ctx, linkproto.HookRequest{Session: session, Argv: args, Stdin: stdin})
-	if errors.Is(err, linkproto.ErrLinkDown) || errors.Is(err, linkproto.ErrNoTerminal) {
+	res, err := sendHook(ctx, l, laptop, linkproto.HookRequest{Session: session, Argv: args, Stdin: stdin})
+	if undelivered(err) {
 		fmt.Fprintf(stdio.Stderr, "cmux (remote-agents): hook not delivered: %v\n", err)
 		return 0
 	}

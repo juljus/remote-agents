@@ -890,6 +890,35 @@ func TestHookRelayReachesTheTerminal(t *testing.T) {
 	tm.wait(10 * time.Second)
 }
 
+func TestAFinishMissedWithoutATerminalReachesTheNextOne(t *testing.T) {
+	tm := start(t, "rfakeclaude")
+	id := tm.expect(`fake-claude session=(`+uuidRe+`)`, 20*time.Second)[1]
+	if err := tm.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	tm.wait(10 * time.Second)
+	hook := fmt.Sprintf(`echo '{"missed":"%[1]s"}' | REMOTE_AGENTS_SESSION=fakeclaude-%[1]s %[2]s/cmux hooks claude stop`, id, box.HookBin())
+	if out, err := onBox(hook); err != nil || !strings.Contains(out, "not delivered") {
+		t.Fatalf("hook without a terminal: %q, %v", out, err)
+	}
+	back := start(t, "remote-agents", "attach", "fakeclaude-"+id)
+	back.drawnAfter(0)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		data, err := os.ReadFile(hookLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `{"missed":"`+id+`"}`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the missed finish never came; hook log:\n%s", data)
+		}
+	}
+	back.send("exit 0\r")
+	back.wait(10 * time.Second)
+}
+
 func TestLinkServesClipboard(t *testing.T) {
 	out, err := onBox(box.Shims() + "/xclip -selection clipboard -t TARGETS -o")
 	if err != nil {

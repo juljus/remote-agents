@@ -15,7 +15,9 @@ the [README](../README.md) leaves out. [Accounts](accounts.md) and the
   [shpool](https://github.com/shell-pool/shpool) on the box, so a closed lid, a network change or
   a dropped SSH link does not stop them: the laptop reconnects on its own. While the link is up,
   the link daemon gives box sessions the laptop's clipboard and browser, carries OAuth logins
-  started on the box back to it, and forwards status events to cmux if you use it.
+  started on the box back to it, and forwards status events to cmux if you use it. The box keeps
+  the last "finished" or "needs you" event a session could not deliver, and sends it once the link
+  and the session's terminal are back, unless the session has moved on.
 
 ## Requirements
 
@@ -332,7 +334,7 @@ production link daemon and sessions are up. It builds the laptop binary with the
 asks a fake approver (`RA_E2E_APPROVER`) instead of Touch ID, records and plays with a fake
 audio helper (`RA_E2E_AUDIO`), runs its own link daemon from a temp
 dir under `/tmp`, drives fake and real agents through a pseudo-terminal, and sets the e2e
-install's `memory_max` to 2G. The run's timeout is 280 s. The clipboard test replaces the real
+install's `memory_max` to 2G. The run's timeout is 480 s. The clipboard test replaces the real
 laptop clipboard briefly, so it runs only with `RA_E2E_CLIPBOARD=1`; the tests that talk to the real Claude and Codex use
 the box's logins, so they run only with `RA_E2E_VOICE=1`.
 

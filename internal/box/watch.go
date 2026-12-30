@@ -76,7 +76,7 @@ func beginReports(l boxlayout.Layout, session, runID string, record runRecord, s
 	if err := os.MkdirAll(l.ActivityDir(), 0o700); err != nil {
 		return runRecord{}, fmt.Errorf("creating activity dir: %w", err)
 	}
-	for _, path := range []string{l.HookState(session), l.Status(session)} {
+	for _, path := range []string{l.HookState(session), l.Status(session), l.Undelivered(session)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return runRecord{}, fmt.Errorf("clearing %s: %w", filepath.Base(path), err)
 		}
@@ -139,7 +139,7 @@ func (w *watcher) finish() {
 	if err != nil {
 		w.log("recording the run's agent session: %v", err)
 	}
-	for _, path := range []string{w.l.HookState(w.session), w.l.HookState(w.session) + ".lock", w.l.Status(w.session)} {
+	for _, path := range []string{w.l.HookState(w.session), w.l.HookState(w.session) + ".lock", w.l.Status(w.session), w.l.Undelivered(w.session), lockPath(w.l.Undelivered(w.session))} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			w.log("removing %s: %v", filepath.Base(path), err)
 		}
