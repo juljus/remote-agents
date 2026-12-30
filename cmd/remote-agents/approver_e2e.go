@@ -12,6 +12,10 @@ import (
 	"remote-agents/internal/laptopfiles"
 )
 
+// audioHelper, in the e2e tests' build, is the command RA_E2E_AUDIO names:
+// the tests neither listen to the room nor play into it.
+func audioHelper() ([]string, error) { return []string{os.Getenv("RA_E2E_AUDIO")}, nil }
+
 // approver, in the e2e tests' build, runs the command RA_E2E_APPROVER names
 // with the reason as its argument, and its exit status answers, non-zero for
 // the user's no: nobody is at the laptop to touch the sensor.

@@ -1,0 +1,279 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+
+	"remote-agents/internal/laptopfiles"
+	"remote-agents/internal/reconnect"
+	"remote-agents/internal/sound"
+)
+
+const (
+	// retryDown and retryRefused pace new connections to the box: after the
+	// link failed, and after the box had no sound for the session.
+	retryDown    = 2 * time.Second
+	retryRefused = 30 * time.Second
+	// uplinkBacklog is the most microphone audio kept for a stalled link.
+	uplinkBacklog = time.Second
+)
+
+// Voice gives one session the laptop's microphone and speaker.
+type Voice struct {
+	// Connect runs the box's side over stdin and stdout until ctx ends or it fails.
+	Connect func(ctx context.Context, stdin io.Reader, stdout io.Writer) reconnect.Result
+	// Helper is the command that records and plays.
+	Helper func() *exec.Cmd
+	// Approver asks the user before a call hears the microphone; Reason is what it asks.
+	Approver laptopfiles.Approver
+	Reason   string
+	// Recording hears when the box starts and stops hearing the microphone.
+	Recording func(bool)
+	// Notify tells the user something, and Logf the log.
+	Notify func(string)
+	Logf   func(format string, args ...any)
+
+	mu   sync.Mutex
+	hold hold
+	wake chan struct{}
+	once sync.Once
+}
+
+func (v *Voice) init() { v.once.Do(func() { v.wake = make(chan struct{}, 1) }) }
+
+// Saw takes each read of the user's keystrokes, as the terminal gave it.
+func (v *Voice) Saw(p []byte) {
+	v.init()
+	now := time.Now()
+	v.mu.Lock()
+	before := v.hold.held(now)
+	v.hold.saw(p, now)
+	changed := before != v.hold.held(now)
+	v.mu.Unlock()
+	if changed {
+		select {
+		case v.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Run serves the session until ctx ends, connecting again whenever the link drops.
+func (v *Voice) Run(ctx context.Context) {
+	v.init()
+	last := ""
+	// declined is when the user last declined a call: like every prompt of
+	// the box's, the next waits out the cool-down.
+	var declined time.Time
+	for ctx.Err() == nil {
+		began := time.Now()
+		res, err := v.serve(ctx, &declined)
+		if ctx.Err() != nil {
+			return
+		}
+		wait, why := retryDown, res.Detail
+		switch {
+		case err != nil:
+			why = err.Error()
+		case res.Err != nil:
+			wait, why = retryRefused, res.Err.Error()
+		case !res.Transport:
+			wait, why = retryRefused, fmt.Sprintf("the box has no sound for the session: %s (exit %d)", res.Detail, res.ExitCode)
+		}
+		if time.Since(began) > retryRefused {
+			last = ""
+		}
+		if why != last {
+			v.Logf("voice: %s", why)
+			last = why
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
+// serve runs one connection to the box.
+func (v *Voice) serve(ctx context.Context, declined *time.Time) (reconnect.Result, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	// ssh reads its stdin straight from the pipe, so its exit is not held up by a copy.
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		cancel()
+		return reconnect.Result{}, err
+	}
+	stdoutR, stdoutW := io.Pipe()
+	ended := make(chan reconnect.Result, 1)
+	go func() {
+		res := v.Connect(ctx, stdinR, stdoutW)
+		stdoutW.Close()
+		stdinR.Close()
+		ended <- res
+	}()
+	uplink := sound.NewQueue(uplinkBacklog)
+	box := sound.NewWriter(stdinW)
+	var sending sync.WaitGroup
+	sending.Go(func() {
+		// A failed write means the connection is over, which ended reports.
+		_ = uplink.Drain(func(p []byte) error { return box.Write(sound.Frame{Kind: sound.Audio, Payload: p}) })
+	})
+	problems := make(chan error, 8)
+	report := func(err error) {
+		select {
+		case problems <- err:
+		default:
+			v.Logf("voice: %v", err)
+		}
+	}
+	// open guards the way from the microphone to the box.
+	var open gate
+	h := &helper{command: v.Helper, problem: report, heard: func(p []byte) {
+		if open.isOpen() {
+			uplink.Put(p)
+		}
+	}}
+	demands := make(chan sound.State)
+	readErr := make(chan error, 1)
+	go func() { readErr <- readBox(ctx, stdoutR, demands, h) }()
+	defer func() {
+		open.set(false)
+		h.close()
+		v.Recording(false)
+		cancel()
+		stdoutR.Close()
+		uplink.Close()
+		stdinW.Close()
+		sending.Wait()
+	}()
+
+	var r rules
+	var stopAsking context.CancelFunc
+	answers := make(chan error, 1)
+	defer func() {
+		if stopAsking != nil {
+			stopAsking()
+		}
+	}()
+	recording := false
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		now := time.Now()
+		v.mu.Lock()
+		d := r.decide(now, &v.hold)
+		v.mu.Unlock()
+		switch {
+		case d.ask && stopAsking == nil:
+			if left := laptopfiles.DeclineCoolDown - now.Sub(*declined); !declined.IsZero() && left > 0 {
+				r.answered(false)
+				v.Notify(fmt.Sprintf("microphone not opened: you declined it; it can ask again in %s", left.Round(time.Second)))
+				continue
+			}
+			stopAsking = v.ask(ctx, answers)
+		case !d.ask && stopAsking != nil:
+			stopAsking()
+			stopAsking = nil
+			// The dismissed prompt's answer counts for nothing.
+			<-answers
+		}
+		// The way closes before the helper stops, and opens before it starts.
+		open.set(d.run.Record)
+		if d.run.Record != recording {
+			recording = d.run.Record
+			v.Recording(recording)
+		}
+		if err := h.set(d.run); err != nil {
+			report(err)
+		}
+		if !d.next.IsZero() {
+			timer.Reset(time.Until(d.next))
+		} else {
+			timer.Reset(time.Hour)
+		}
+		select {
+		case <-ctx.Done():
+			return reconnect.Result{}, ctx.Err()
+		case res := <-ended:
+			return res, nil
+		case err := <-readErr:
+			if err != nil {
+				return reconnect.Result{}, fmt.Errorf("reading the box's sound: %w", err)
+			}
+			readErr = nil
+		case s := <-demands:
+			r.demanded(s, time.Now())
+		case err := <-answers:
+			stopAsking()
+			stopAsking = nil
+			r.answered(err == nil)
+			if errors.Is(err, laptopfiles.ErrDeclined) {
+				*declined = time.Now()
+			}
+			if err != nil {
+				v.Logf("voice: call not allowed: %v", err)
+				v.Notify("microphone not opened: " + err.Error())
+			}
+		case err := <-problems:
+			v.Logf("voice: %v", err)
+			v.Notify("voice: " + err.Error())
+		case <-v.wake:
+		case <-timer.C:
+		}
+	}
+}
+
+// ask asks the user to allow a call, until the returned function dismisses the prompt.
+func (v *Voice) ask(ctx context.Context, answers chan<- error) context.CancelFunc {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() { answers <- v.Approver.Approve(ctx, v.Reason) }()
+	return cancel
+}
+
+func readBox(ctx context.Context, r io.Reader, demands chan<- sound.State, h *helper) error {
+	br := bufio.NewReader(r)
+	for {
+		f, err := sound.Read(br)
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch f.Kind {
+		case sound.Audio:
+			if err := h.play(f.Payload); err != nil {
+				h.problem(err)
+			}
+		case sound.Demand:
+			s, err := f.State()
+			if err != nil {
+				return err
+			}
+			select {
+			case demands <- s:
+			case <-ctx.Done():
+				return nil
+			}
+		default:
+			return fmt.Errorf("unexpected frame %q", f.Kind)
+		}
+	}
+}
+
+// gate is a flag read from the helper's goroutine.
+type gate struct {
+	mu   sync.Mutex
+	open bool
+}
+
+func (g *gate) set(open bool) { g.mu.Lock(); defer g.mu.Unlock(); g.open = open }
+
+func (g *gate) isOpen() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.open }

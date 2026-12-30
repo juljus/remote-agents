@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	"remote-agents/internal/reconnect"
 	"remote-agents/internal/spec"
 	"remote-agents/internal/sshrun"
+	"remote-agents/internal/voice"
 )
 
 // Registration makes this terminal the one the session's hooks report to
@@ -48,13 +50,23 @@ type Options struct {
 	// Registration, when set, keeps the session's terminal registered with the link daemon.
 	Registration *Registration
 	// Pasted records the laptop files pasted into the session, which the box may write back.
-	Pasted   laptopfiles.Records
+	Pasted laptopfiles.Records
+	// Voice, when set, gives the session the laptop's microphone and speaker.
+	Voice    *VoiceOptions
 	Triggers <-chan string
 	Stdin    *os.File
 	Stdout   *os.File
 	Stderr   *os.File
 	// Logf records problems that must not be drawn over the agent's screen.
 	Logf func(format string, args ...any)
+}
+
+// VoiceOptions is what a session's voice needs of the laptop.
+type VoiceOptions struct {
+	// Helper is the command that records and plays.
+	Helper func() *exec.Cmd
+	// Approver asks the user before a call hears the microphone.
+	Approver laptopfiles.Approver
 }
 
 // resetModes undoes terminal modes an agent may have left enabled when its own
@@ -139,6 +151,10 @@ func Run(ctx context.Context, opts Options) (int, error) {
 		opts.Logf("%s: cursor position: %v", opts.Spec.Session, err)
 	} else if err := screen.At(row, col); err != nil {
 		return 0, fmt.Errorf("writing to the terminal: %w", err)
+	}
+	if opts.Voice != nil {
+		stopVoice := startVoice(ctx, opts, keys, screen, stdout.notify)
+		defer stopVoice()
 	}
 	attached := &current{outer: opts.Stdin, logf: opts.Logf}
 	winch := make(chan os.Signal, 1)
@@ -228,6 +244,41 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	fmt.Fprintf(opts.Stderr, "%s%s[remote-agents] detached; %s keeps running on %s\r\n[remote-agents] reattach with: %s\r\n",
 		resetModes, lead, opts.Spec.Session, opts.Box.Host, opts.ReattachHint)
 	return 128 + int(sig), nil
+}
+
+// startVoice serves the session's voice features until the returned function
+// ends them, and with them any recording.
+func startVoice(ctx context.Context, opts Options, keys *input, screen *corner.Writer, notify func(string)) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	v := &voice.Voice{
+		Connect: func(ctx context.Context, stdin io.Reader, stdout io.Writer) reconnect.Result {
+			return sshrun.Run(ctx, sshrun.SoundArgv(opts.SSH, opts.Box, opts.Spec.Session), sshrun.Stdio{Stdin: stdin, Stdout: stdout}, 2*time.Second)
+		},
+		Helper:   opts.Voice.Helper,
+		Approver: opts.Voice.Approver,
+		Reason:   "let a voice call in " + opts.Spec.Session + " on " + opts.Box.Host + " use your microphone",
+		Recording: func(on bool) {
+			mark := corner.Mark
+			if on {
+				mark = corner.RecordingMark
+			}
+			if err := screen.SetMark(mark); err != nil {
+				opts.Logf("%s: drawing the mark: %v", opts.Spec.Session, err)
+			}
+		},
+		Notify: notify,
+		Logf:   func(format string, args ...any) { opts.Logf(opts.Spec.Session+": "+format, args...) },
+	}
+	keys.onKeys(v.Saw)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.Run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // keepRegistered serves hooks on held and registers again whenever the
@@ -338,6 +389,14 @@ type input struct {
 	active atomic.Bool
 	// filter is the running attempt's; nil between attempts.
 	filter *paste.Filter
+	// saw, when set, sees each read of the terminal that goes to the session.
+	saw func([]byte)
+}
+
+func (in *input) onKeys(saw func([]byte)) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.saw = saw
 }
 
 func (in *input) forward(f *paste.Filter) {
@@ -414,6 +473,9 @@ func (in *input) poll(buf []byte) error {
 			in.onInterrupt()
 		}
 		return nil
+	}
+	if in.saw != nil {
+		in.saw(buf[:k])
 	}
 	_, err = in.filter.Write(buf[:k])
 	in.deliver(err)

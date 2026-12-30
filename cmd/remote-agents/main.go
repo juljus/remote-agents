@@ -42,6 +42,7 @@ import (
 	"remote-agents/internal/launchd"
 	"remote-agents/internal/link"
 	"remote-agents/internal/linkproto"
+	"remote-agents/internal/macaudio"
 	"remote-agents/internal/resume"
 	"remote-agents/internal/session"
 	"remote-agents/internal/spec"
@@ -65,6 +66,9 @@ or remote-agents@home ls: the profile has its own config
 
 // configEnvVar points at a config file other than ~/.config/remote-agents/config.toml.
 const configEnvVar = "REMOTE_AGENTS_CONFIG"
+
+// audioCommand is the helper a session records and plays with; only sessions run it.
+const audioCommand = "audio-helper"
 
 // Terminal properties the agent needs to render and detect the terminal like a local run.
 var terminalEnvKeys = []string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG"}
@@ -128,6 +132,8 @@ func run() (int, error) {
 			return 2, errors.New(usage)
 		}
 		return 0, runLink()
+	case audioCommand:
+		return 0, macaudio.Serve(os.Stdin, os.Stdout)
 	}
 	return 2, errors.New(usage)
 }
@@ -382,6 +388,10 @@ func runSession(e env, s spec.Spec, hint string, hooks *hookexec.Executor, stand
 	if err != nil {
 		return 1, err
 	}
+	audio, err := audioHelper()
+	if err != nil {
+		return 1, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	logger, closeLog, err := sessionLogger(e.paths)
@@ -405,6 +415,7 @@ func runSession(e env, s spec.Spec, hint string, hooks *hookexec.Executor, stand
 		Stdin:    os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Logf: logger.Printf,
 		Registration: &session.Registration{Control: ctl},
 		Pasted:       laptopfiles.Records{Dir: e.paths.PastedRecords()},
+		Voice:        &session.VoiceOptions{Helper: func() *exec.Cmd { return exec.Command(audio[0], audio[1:]...) }, Approver: approver()},
 	}
 	if hooks != nil {
 		run := func(ctx context.Context, req linkproto.HookRequest) (linkproto.HookResult, error) {
