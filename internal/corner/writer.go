@@ -24,6 +24,10 @@ import (
 // Mark is the cloud emoji, which terminals draw two cells wide.
 const Mark = "\u2601\ufe0f"
 
+// RecordingMark, a microphone and two cells wide too, takes the cloud's place
+// while the session hears the laptop's microphone.
+const RecordingMark = "\U0001f3a4"
+
 // MarkCells is how many cells at the end of the last row the mark takes.
 const MarkCells = 2
 
@@ -52,6 +56,8 @@ type Writer struct {
 	buf []byte
 
 	shown, closed bool
+	// mark is what belongs in the corner, and drawnMark what was last drawn there.
+	mark, drawnMark string
 	// marked reports that the last character the terminal printed is the
 	// mark or a notice's, not the output's, which matters to REP.
 	marked     bool
@@ -61,7 +67,7 @@ type Writer struct {
 
 // New writes to out, a terminal of the given size.
 func New(out io.Writer, cols, rows int, logf func(format string, args ...any)) *Writer {
-	w := &Writer{out: out, logf: logf, t: newTerm(cols, rows), savedModes: map[int]bool{}, reported: map[string]bool{}}
+	w := &Writer{out: out, logf: logf, mark: Mark, t: newTerm(cols, rows), savedModes: map[int]bool{}, reported: map[string]bool{}}
 	w.parser = ansi.NewParser()
 	w.parser.SetHandler(ansi.Handler{
 		Print:     w.onPrint,
@@ -100,6 +106,18 @@ func (w *Writer) Show() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.shown = true
+}
+
+// SetMark puts mark, two cells wide, in the corner in place of the one
+// there: at once when the cursor can come back, else with a later write.
+func (w *Writer) SetMark(mark string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.mark = mark
+	if w.closed || len(w.pending) > 0 {
+		return nil
+	}
+	return w.send(nil)
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
@@ -240,14 +258,14 @@ func (w *Writer) insert(s string) {
 // draw puts the mark in the corner when it is blank and the cursor can come back.
 func (w *Writer) draw() {
 	scr := w.t.active()
-	if !w.shown || scr.drawn || !w.t.drawable() {
+	if !w.shown || (scr.drawn && w.drawnMark == w.mark) || !w.t.drawable() {
 		return
 	}
 	if c := scr.corner; c[0].state != cellBlank || c[1] != c[0] {
 		return
 	}
-	w.insert(w.t.restorer().show())
-	scr.drawn = !w.sealed
+	w.insert(w.t.restorer().show(w.mark))
+	scr.drawn, w.drawnMark = !w.sealed, w.mark
 	w.marked = w.marked || scr.drawn
 }
 
@@ -867,7 +885,7 @@ func (r restorer) corner(body string) string {
 	return r.away() + blankSGR(r.bg) + cup(r.rows, r.cols-1) + body + r.back()
 }
 
-func (r restorer) show() string { return r.corner(r.noWrap(Mark)) }
+func (r restorer) show(mark string) string { return r.corner(r.noWrap(mark)) }
 
 // hide erases the mark the way the corner was blank before it.
 func (r restorer) hide() string { return r.corner("\x1b[2X") }

@@ -428,3 +428,35 @@ func sameAsShadow(a, b *term) string {
 	}
 	return ""
 }
+
+func TestSetMarkRedrawsTheCornerAtOnce(t *testing.T) {
+	w, out := shown(t, 10, 4, 1, 1)
+	written(t, w, out, "hi")
+	out.Reset()
+	if err := w.SetMark(RecordingMark); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, RecordingMark) != 1 || !strings.HasSuffix(got, "\x1b[1;3H\x1b[0m") {
+		t.Fatalf("SetMark wrote %q", got)
+	}
+	if got := written(t, w, out, "more"); got != "more" {
+		t.Fatalf("drawn again: %q", got)
+	}
+	out.Reset()
+	if err := w.SetMark(Mark); err != nil || strings.Count(out.String(), Mark) != 1 {
+		t.Fatalf("the cloud did not come back: %q, %v", out, err)
+	}
+}
+
+func TestSetMarkAmidASequenceWaitsForItsEnd(t *testing.T) {
+	w, out := shown(t, 10, 4, 1, 1)
+	written(t, w, out, "hi")
+	written(t, w, out, "\x1b[")
+	out.Reset()
+	if err := w.SetMark(RecordingMark); err != nil || out.Len() != 0 {
+		t.Fatalf("SetMark wrote %q, %v", out, err)
+	}
+	if got := written(t, w, out, "1m"); strings.Count(got, RecordingMark) != 1 {
+		t.Fatalf("the end of the sequence wrote %q", got)
+	}
+}
