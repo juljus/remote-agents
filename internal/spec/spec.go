@@ -108,7 +108,8 @@ const (
 	// ExitStaleAttempt: a newer connection attempt of the same run holds the session.
 	ExitStaleAttempt = 76
 	// ExitSessionLost: the session ended without its agent exiting on its own,
-	// as when its shpool daemon stops; a reconnect resumes it.
+	// as when its shpool daemon stops or the reaper ends it while a client
+	// connects; a reconnect resumes it.
 	ExitSessionLost = 77
 	// ExitUnattachable: shpool could not attach the session, whose agent still
 	// runs on the box, so attaching again would fail the same way.

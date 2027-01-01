@@ -192,7 +192,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 				res.Transport, res.Detail = true, "a newer connection attempt holds the session"
 			}
 			if !res.Transport && res.ExitCode == spec.ExitSessionLost {
-				res.Transport, res.Detail = true, "the box lost the session"
+				res.Transport, res.Detail = true, "the session ended on the box without you"
 			}
 			return res
 		},

@@ -70,6 +70,8 @@ while true; do
     lines) seq "$arg1" ;;
     adopt) id="$arg1"; echo "fake-claude adopted $id" ;;
     exit) resume_hint; exit "$arg1" ;;
+    # slowexit <s> takes that long to exit once interrupted.
+    slowexit) trap 'sleep '"$arg1"'; resume_hint; exit 0' INT; echo "slowexit set" ;;
     exitin) (sleep "$arg1"; kill -USR1 $$) & trap 'resume_hint; exit '"$arg2" USR1 ;;
     hook) hook "$arg1" "${arg2:-$arg1}"; echo "hook exit=$?" ;;
     # listen <s> records from the session's microphone and says how much of it was sound, how many silences of 5 ms or

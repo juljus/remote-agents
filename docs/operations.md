@@ -194,7 +194,7 @@ session is OOM-killed.
 
 ### Idle detached sessions
 
-A session nobody is attached to is ended once it has been idle for 5 minutes, or 36 hours after
+A session nobody is attached to is ended once it has been idle for 12 hours, or 36 hours after
 it was detached even while working. A turn waiting on its user counts as idle; an open turn, a
 running tool, a busy process a tool left behind, a background task or a scheduled task counts as
 working. Ending it also ends the processes its tools left behind, but not daemons that detached

@@ -78,7 +78,7 @@ the `args` lines to get the prompts back.
   own syntax: Claude resumes with `--resume <id>`, Codex with the `resume <id>` subcommand.
 - When the agent exits, `rclaude` prints the command that resumes the session, once it knows the
   session's id: after `--resume`, or inside cmux.
-- A detached session that has been idle for 5 minutes is ended. A still-running `rclaude`
+- A detached session that has been idle for 12 hours is ended. A still-running `rclaude`
   resumes it when it reconnects; after closing that terminal, use `rclaude --resume <id>` or
   `remote-agents attach <session>`; `remote-agents ls` prints the resume command for each session
   ended in the last 7 days.

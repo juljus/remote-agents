@@ -54,3 +54,17 @@ func joinedEnd(l boxlayout.Layout, runID string) (marker, bool, error) {
 	}
 	return end.Marker, true, nil
 }
+
+// reapedSince reports whether the reaper ended session in an attach that ran
+// since then and exited with code. The launcher records the end just before it
+// exits, so a client may connect in between, after the record. Exit 0 still
+// tells that reap apart from a later launch: one whose agent exits records its
+// own end, and one that fails exits 1.
+func reapedSince(l boxlayout.Layout, session string, code int, since time.Time) (bool, error) {
+	var end sessionEnd
+	found, err := jsonfile.Read(l.SessionEnd(session), &end)
+	if err != nil || !found || end.Marker.Reason == "" {
+		return false, err
+	}
+	return code == 0 || end.At >= since.UnixMilli(), nil
+}

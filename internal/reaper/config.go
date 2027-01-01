@@ -22,8 +22,9 @@ type Config struct {
 	Poll time.Duration
 }
 
-// Default is the policy unless the install's reaper.toml overrides it.
-var Default = Config{IdleAfter: 5 * time.Minute, WorkingCap: 36 * time.Hour, Poll: 15 * time.Second}
+// Default is the policy unless the install's reaper.toml overrides it. A
+// laptop asleep overnight keeps its sessions.
+var Default = Config{IdleAfter: 12 * time.Hour, WorkingCap: 36 * time.Hour, Poll: 15 * time.Second}
 
 type rawConfig struct {
 	IdleAfter  *string `toml:"idle_after"`

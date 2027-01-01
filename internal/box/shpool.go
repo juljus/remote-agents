@@ -113,9 +113,9 @@ func Attach(l boxlayout.Layout, s spec.Spec, stdio IO) (int, error) {
 			if _, err := listSessions(l); err != nil {
 				return 1, err
 			}
-			if lost, err := sessionLostSince(l, s.Session, began); err != nil {
+			if resumes, err := endResumes(l, s.Session, code, began); err != nil {
 				return 1, err
-			} else if lost {
+			} else if resumes {
 				return spec.ExitSessionLost, nil
 			}
 		}
@@ -146,9 +146,9 @@ func Attach(l boxlayout.Layout, s spec.Spec, stdio IO) (int, error) {
 			return 1, err
 		}
 		if !running {
-			if lost, err := sessionLostSince(l, s.Session, began); err != nil {
+			if resumes, err := endResumes(l, s.Session, code, began); err != nil {
 				return 1, err
-			} else if lost {
+			} else if resumes {
 				return spec.ExitSessionLost, nil
 			}
 			return 0, nil
@@ -165,6 +165,16 @@ func Attach(l boxlayout.Layout, s spec.Spec, stdio IO) (int, error) {
 			return spec.ExitTakenOver, nil
 		}
 	}
+}
+
+// endResumes reports whether session, whose attach since began exited with
+// code, ended without its user, so that the next connection resumes it: it was
+// lost, or the reaper was ending it as this client connected.
+func endResumes(l boxlayout.Layout, session string, code int, began time.Time) (bool, error) {
+	if lost, err := sessionLostSince(l, session, began); err != nil || lost {
+		return lost, err
+	}
+	return reapedSince(l, session, code, began)
 }
 
 // attachTarget is where a run that resumes an agent session attaches: the

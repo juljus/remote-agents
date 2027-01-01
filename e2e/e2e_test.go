@@ -1681,6 +1681,38 @@ func TestIdleDetachedSessionIsReapedThenResumedOnReconnect(t *testing.T) {
 	}
 }
 
+// A laptop that reconnects while the box is ending its idle session attaches
+// to an agent about to exit, and must resume it rather than exit with it.
+func TestReconnectDuringTheReapResumesTheSession(t *testing.T) {
+	shortReaper(t)
+	tm := start(t, "rfakeclaude")
+	id := tm.expect(`fake-claude session=(`+uuidRe+`)`, 20*time.Second)[1]
+	tm.send("slowexit 6\r")
+	tm.expect(`slowexit set`, 5*time.Second)
+	dropLink(t, tm)
+	defer block(t, false)
+	reaping := "ending agent session " + id + " (reaped-idle)"
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		log, err := onBox("cat " + box.ReaperLog())
+		if err == nil && strings.Contains(log, reaping) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the reaper did not end the session: %v\n%s", err, log)
+		}
+	}
+	mark := len(tm.text())
+	block(t, false)
+	// The client is back before the agent exits, so the hint it prints then reaches the terminal.
+	tm.expectAfter(mark, `claude --resume `+id, 15*time.Second)
+	tm.expectAfter(mark, `resumed; the session had been ended for inactivity`, 20*time.Second)
+	tm.expectAfter(mark, `fake-claude session=`+id+` pid=\d+`, 10*time.Second)
+	tm.send("exit 0\r")
+	if code := tm.wait(10 * time.Second); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+}
+
 func TestToolProcessesKeepADetachedSessionRunning(t *testing.T) {
 	for tool, reason := range map[string]string{"bg": "working: tool", "busy": "working: background process"} {
 		t.Run(tool, func(t *testing.T) {

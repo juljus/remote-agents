@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"remote-agents/internal/boxlayout"
+	"remote-agents/internal/reaper"
 	"remote-agents/internal/spec"
 )
 
@@ -258,6 +259,56 @@ func TestAttachReportsAnExitAfterAnEarlierLossAsTheExit(t *testing.T) {
 	l := testLayout(t)
 	fakeShpool(t, l, 0, loseSession(l, "1")+"; exit 3")
 	if code, err := Attach(l, attempt(runID, 1), IO{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}); err != nil || code != 3 {
+		t.Fatalf("Attach = %d, %v", code, err)
+	}
+}
+
+// endSession, in onAttach, records the session's end as its launcher does.
+func endSession(l boxlayout.Layout, reason reaper.Reason, code int, atUnixMS string) string {
+	return fmt.Sprintf(`mkdir -p '%s' && printf '{"marker":{"exit_code":%d,"reason":"%s"},"at_ms":%%s}' "%s" > '%s'`,
+		l.SessionEndsDir(), code, reason, atUnixMS, l.SessionEnd(attempt(runID, 1).Session))
+}
+
+// A client that connects while the reaper is ending the session sees the
+// agent exit, which is not its user's doing: the next connection resumes it.
+func TestAttachReportsASessionReapedDuringItAsLost(t *testing.T) {
+	now := `$(($(date +%s) * 1000 + 999))`
+	for name, c := range map[string]struct {
+		code int
+		at   string
+	}{
+		"agent exited 0":                        {0, now},
+		"agent had to be killed":                {137, now},
+		"recorded just before the attach began": {0, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := testLayout(t)
+			fakeShpool(t, l, 0, endSession(l, reaper.ReapedIdle, c.code, c.at)+"; exit "+strconv.Itoa(c.code))
+			code, err := Attach(l, attempt(runID, 1), IO{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
+			if err != nil || code != spec.ExitSessionLost {
+				t.Fatalf("Attach = %d, %v", code, err)
+			}
+		})
+	}
+}
+
+func TestAttachReportsTheUsersExitAsTheExit(t *testing.T) {
+	now := `$(($(date +%s) * 1000 + 999))`
+	for _, want := range []int{0, 3} {
+		l := testLayout(t)
+		fakeShpool(t, l, 0, endSession(l, "", want, now)+"; exit "+strconv.Itoa(want))
+		if code, err := Attach(l, attempt(runID, 1), IO{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}); err != nil || code != want {
+			t.Fatalf("Attach = %d, %v, want %d", code, err, want)
+		}
+	}
+}
+
+// A launch that fails records no end, so an earlier reap's is still the
+// session's last; reconnecting would only fail again.
+func TestAttachReportsAFailedLaunchAfterAnEarlierReapAsTheFailure(t *testing.T) {
+	l := testLayout(t)
+	fakeShpool(t, l, 0, endSession(l, reaper.ReapedIdle, 0, "1")+"; exit 1")
+	if code, err := Attach(l, attempt(runID, 1), IO{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}); err != nil || code != 1 {
 		t.Fatalf("Attach = %d, %v", code, err)
 	}
 }
